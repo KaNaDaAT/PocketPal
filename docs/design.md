@@ -119,6 +119,9 @@ How on_demand works:
 The pack can suggest a mode with its `load` field, and a device setting overrides it. The PC
 tool reports a pack's RAM needs in every mode before uploading.
 
+Status: M1 implements `all, decoded` only. The smooth placeholder pack needs 9.1 MB that way, so
+the other modes have to land before smooth packs can run on the board.
+
 ## Storage
 
 Partition table for the 16 MB flash:
@@ -196,7 +199,7 @@ Before the board arrives:
    and the firmware compiles.
 2. M1 Pack format: tool import, validate, compile and deploy. Loader and player in the simulator.
    A placeholder default pack that fills every slot.
-3. M2 Pet logic, home screen, scenes.
+3. M2 Pet logic, home screen, scenes, and the remaining RAM modes from Memory and loading.
 4. M3 Runner.
 
 After it arrives:

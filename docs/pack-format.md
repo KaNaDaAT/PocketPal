@@ -72,8 +72,8 @@ Names of packs, animations and images use lowercase letters, digits and undersco
 | scale | 1 | Integer upscale on the device. 1 for smooth art, 2 to 4 for pixel art |
 | filter | depends on scale | `nearest` or `linear`. Nearest when scale is above 1 |
 | resize | 1 | Factor the tool applies to source frames before compiling, for art drawn larger than needed |
-| anchor | bottom center | `[x, y]` feet position in frame pixels. Frames line up on this point |
-| hitbox | opaque bounds | `[x, y, w, h]` collision box for the runner, in frame pixels |
+| anchor | bottom center | `[x, y]` feet position in source frame pixels. Frames line up on this point |
+| hitbox | first frame | `[x, y, w, h]` collision box for the runner, in source frame pixels. Defaults to the opaque area of the first frame |
 | load | `auto` | RAM hint: `auto`, `all` or `on_demand`. See [design.md](design.md#memory-and-loading) |
 | animations | none | Per animation settings |
 | transitions | none | See Transitions |
@@ -90,7 +90,7 @@ Names of packs, animations and images use lowercase letters, digits and undersco
 | events | none | `{ "frame": "name" }`. Frame numbers start at 1. Unknown event names are ignored |
 | fallback | none | Animation to use when this one has no frames |
 | interruptible | true | When false, a state change waits until the animation finishes |
-| anchor, hitbox | pack value | Per animation override, for example for smaller runner frames |
+| anchor, hitbox | pack value | Per animation override. Pack values only make sense when all frames share a size |
 
 ### Slots
 
@@ -114,8 +114,8 @@ Built-in fallbacks for missing slots:
 | fall | jump |
 | anything else | idle |
 
-If a chain ends in another missing slot, idle is used. A `fallback` in `pack.json` replaces the
-built-in one.
+A built-in fallback is one step only. If walk and run are both missing, walk uses idle. A
+`fallback` in `pack.json` replaces the built-in one and may chain further.
 
 ### Transitions
 
@@ -128,7 +128,13 @@ When several rules match, the most specific wins:
 2. `from` any and `to` B
 3. `from` A and `to` any
 
+`from` matches the current state or the animation playing right now. So a rule from fall also
+applies when jump has flowed into fall through `next`, while the state is still jump.
+
 A `via` animation must not loop. `any` is reserved and cannot be an animation name.
+
+Setting the current state again restarts it, unless it loops. While a non-interruptible animation
+plays, the newest state request waits until it ends.
 
 ### Timing
 
@@ -146,6 +152,9 @@ A `via` animation must not loop. `any` is reserved and cannot be an animation na
 - The visible area is a 466 px circle. The tool preview shows the mask.
 
 ## Scene pack
+
+Scenes are part of M2. The schema already covers them, but the tool and the device do not handle
+them yet.
 
 ```json
 {
@@ -204,6 +213,8 @@ The tool rejects a pack when:
 - `durations_ms` does not match the frame count
 - `next`, `via`, `fallback`, a `random` pick or a `night` image names something that does not exist
 - a `via` animation loops
+- `random` is set on an animation that does not loop
+- an event sits on a frame that does not exist
 - an animation is named `any`
 - fallbacks form a loop
 - `format` is newer than the tool knows
@@ -212,6 +223,7 @@ It warns when:
 
 - the on-screen size is outside the recommended range
 - the pack does not fit the RAM budget fully decoded
+- an animation is never played (not a slot and not referenced)
 
 ## Compiled device format
 
@@ -222,9 +234,17 @@ It warns when:
   img/<name>.bin     scene layers
 ```
 
-`manifest.json` holds everything from `pack.json` with defaults filled in, plus per animation:
-frame count, size, group, and byte sizes decoded and compressed. The device plans RAM use from
-the manifest without reading frame data.
+`manifest.json` holds everything from `pack.json` with defaults filled in, so the device does no
+guessing:
+
+- Every animation lists its frame count, size, `durations_ms` (fps already converted), anchor,
+  hitbox, `groups`, `ram_bytes` (decoded) and `stored_bytes`.
+- `next`, `via` and `random` picks name animations that have frames. Fallbacks are already
+  followed.
+- `aliases` maps every slot or fallback entry without frames to the animation that plays instead.
+- Events are `[frame, name]` pairs with frames counted from 0.
+
+The device plans RAM use from the manifest without reading frame data.
 
 `.bin` files are little endian:
 
@@ -242,6 +262,5 @@ the manifest without reading frame data.
 
 Frame data follows the table. Only the bounding box of non-transparent pixels is stored, and x, y
 place it inside the full frame. Pixels use LVGL's RGB565A8 layout: the color plane, then the
-alpha plane.
-
-The binary layout may still change until M1 is done.
+alpha plane. With the LZ4 flag, each frame is its own raw LZ4 block, so frames decode one at a
+time. A frame with no opaque pixels has w and h 0 and no data.

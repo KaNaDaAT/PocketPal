@@ -13,6 +13,16 @@ dependencies:
       registry_url: https://components.espressif.com
       type: service
     version: 4.2.1
+  espressif/cjson:
+    component_hash: e788323270d90738662d66fffa910bfe1fba019bba087f01557e70c40485b469
+    dependencies:
+    - name: idf
+      require: private
+      version: '>=5.0'
+    source:
+      registry_url: https://components.espressif.com/
+      type: service
+    version: 1.7.19~2
   espressif/cmake_utilities:
     component_hash: 351350613ceafba240b761b4ea991e0f231ac7a9f59a9ee901f751bddc0bb18f
     dependencies:
@@ -387,9 +397,10 @@ dependencies:
       type: service
     version: 2.0.0
 direct_dependencies:
+- espressif/cjson
 - idf
 - lvgl/lvgl
 - waveshare/esp32_s3_touch_amoled_1_75
-manifest_hash: e526c8498fb021eb1a7dd08839284671b8b2e92979252536acd33782b29408f6
+manifest_hash: 7c065e1a5623b0097f5e6e9b76e793553234201284cc0f7dd081c8357abd3cad
 target: esp32s3
 version: 3.0.0

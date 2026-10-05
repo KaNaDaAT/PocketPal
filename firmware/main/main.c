@@ -14,6 +14,7 @@ void app_main(void)
         ESP_LOGE(TAG, "display lock failed");
         return;
     }
-    app_create();
+    /* The SD card gets mounted in M4. Until then the app shows that no packs are installed. */
+    app_create(&(app_config_t){.storage_dir = BSP_SD_MOUNT_POINT, .pack_id = NULL, .debug = false});
     bsp_display_unlock();
 }

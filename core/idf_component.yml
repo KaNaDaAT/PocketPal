@@ -1,3 +1,4 @@
-# Keep in sync with GIT_TAG in sim/CMakeLists.txt.
+# Keep in sync with the GIT_TAGs in sim/CMakeLists.txt.
 dependencies:
   lvgl/lvgl: "9.6.0"
+  espressif/cjson: "1.7.19~2"

@@ -6,17 +6,32 @@ Working title. A pocket pet with minigames for the Waveshare ESP32-S3-Touch-AMOL
 - [Design](docs/design.md)
 - [Pack format](docs/pack-format.md)
 
-Status: M0. The simulator runs a placeholder pet and the firmware builds. The board has not
-arrived yet.
+Status: M1. Packs are checked and compiled by the PC tool and played in the simulator. The
+firmware builds. The board has not arrived yet.
 
 ## Layout
 
 | Folder | Content |
 |---|---|
-| `core/` | Shared C code: pet, game, screens. Builds for the simulator and the firmware |
+| `core/` | Shared C code: pack loader, animation player, screens. Builds for the simulator and the firmware |
 | `sim/` | Windows simulator, a 466x466 SDL window |
 | `firmware/` | ESP-IDF app for the board |
+| `tools/studio/` | Pal Studio, the PC tool for packs (Python) |
 | `docs/` | Design and pack format |
+
+## Pal Studio
+
+The script creates its Python environment on first use:
+
+```powershell
+.\tools\studio\studio.ps1 placeholder --deploy   # draw the placeholder packs and install them in the simulator
+.\tools\studio\studio.ps1 validate path\to\pack  # check a pack
+.\tools\studio\studio.ps1 deploy path\to\pack    # compile it into the simulator storage
+.\tools\studio\studio.ps1 build path\to\pack     # compile it into build\compiled
+```
+
+`pack.json` files can point `$schema` at `tools/studio/schema/pack.schema.json` for autocomplete
+in VS Code. Tests: `python -m unittest discover tests` from `tools/studio` with `PYTHONPATH=.`.
 
 ## Simulator
 
@@ -32,8 +47,18 @@ Build and run from PowerShell:
 .\sim\build.ps1 -Run
 ```
 
-Click to tap. `.\sim\build.ps1 -Run --snapshot out.png --after 1500` saves a screenshot after
-1.5 s and exits. Set `MSYS2_ROOT` if MSYS2 is not in `C:\msys64`.
+It plays the packs in `sim\storage\packs`, which `studio.ps1 deploy` fills.
+
+| Input | Does |
+|---|---|
+| Click | poke |
+| Left, Right | previous or next state |
+| Up, Down | previous or next pack |
+| Space | poke |
+| I | back to idle |
+
+Options: `--pack ID`, `--state NAME`, `--storage DIR`, and `--snapshot out.png --after MS` to save
+a screenshot and exit. Set `MSYS2_ROOT` if MSYS2 is not in `C:\msys64`.
 
 ## Firmware
 

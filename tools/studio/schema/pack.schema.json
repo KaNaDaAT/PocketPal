@@ -1,0 +1,147 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://pocketpal.local/pack.schema.json",
+  "title": "PocketPal pack",
+  "description": "pack.json of a PocketPal character or scene pack. See docs/pack-format.md.",
+  "type": "object",
+  "required": ["format", "type", "name"],
+  "additionalProperties": false,
+  "properties": {
+    "$schema": { "type": "string" },
+    "format": { "description": "Format version.", "const": 1 },
+    "type": { "enum": ["character", "scene"] },
+    "name": { "description": "Display name.", "type": "string", "minLength": 1, "maxLength": 40 },
+    "id": { "description": "Unique id. Defaults to the folder name.", "$ref": "#/$defs/name" },
+    "author": { "type": "string", "maxLength": 80 },
+    "fps": { "description": "Default speed for every animation.", "$ref": "#/$defs/fps" },
+    "scale": { "description": "Integer upscale on the device. 1 for smooth art, 2 to 4 for pixel art.", "type": "integer", "minimum": 1, "maximum": 8 },
+    "filter": { "description": "Upscale filter. Defaults to nearest when scale is above 1.", "enum": ["nearest", "linear"] },
+    "resize": { "description": "Factor the tool applies to source frames before compiling.", "type": "number", "exclusiveMinimum": 0, "maximum": 4 },
+    "anchor": { "description": "Feet position in source frame pixels. Defaults to bottom center.", "$ref": "#/$defs/point" },
+    "hitbox": { "description": "Collision box in source frame pixels. Defaults to the opaque bounds of the first frame.", "$ref": "#/$defs/rect" },
+    "load": { "description": "RAM hint.", "enum": ["auto", "all", "on_demand"] },
+    "animations": {
+      "type": "object",
+      "propertyNames": { "$ref": "#/$defs/name" },
+      "additionalProperties": { "$ref": "#/$defs/animation" }
+    },
+    "transitions": { "type": "array", "items": { "$ref": "#/$defs/transition" } },
+    "use": {
+      "description": "Where the scene can be selected.",
+      "type": "array",
+      "items": { "enum": ["home", "runner"] },
+      "minItems": 1,
+      "uniqueItems": true
+    },
+    "ground_y": { "description": "Runner ground line in scene pixels from the top.", "type": "integer", "minimum": 0 },
+    "layers": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/layer" } },
+    "night": {
+      "description": "Images swapped in at night, as image name to replacement name.",
+      "type": "object",
+      "propertyNames": { "$ref": "#/$defs/name" },
+      "additionalProperties": { "$ref": "#/$defs/name" }
+    }
+  },
+  "if": { "properties": { "type": { "const": "character" } } },
+  "then": {
+    "properties": { "use": false, "ground_y": false, "layers": false, "night": false }
+  },
+  "else": {
+    "required": ["layers"],
+    "properties": { "animations": false, "transitions": false, "anchor": false, "hitbox": false, "load": false }
+  },
+  "$defs": {
+    "name": {
+      "type": "string",
+      "pattern": "^[a-z0-9_]{1,31}$",
+      "not": { "const": "any" }
+    },
+    "state": {
+      "description": "An animation or slot name, or any.",
+      "type": "string",
+      "pattern": "^[a-z0-9_]{1,31}$"
+    },
+    "fps": { "type": "number", "minimum": 1, "maximum": 60 },
+    "point": {
+      "type": "array",
+      "items": { "type": "integer", "minimum": 0 },
+      "minItems": 2,
+      "maxItems": 2
+    },
+    "rect": {
+      "type": "array",
+      "items": { "type": "integer", "minimum": 0 },
+      "minItems": 4,
+      "maxItems": 4
+    },
+    "animation": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "fps": { "$ref": "#/$defs/fps" },
+        "durations_ms": {
+          "description": "One duration per frame. Overrides fps.",
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "integer", "minimum": 10, "maximum": 60000 }
+        },
+        "loop": { "type": "boolean" },
+        "next": { "description": "What plays after this one ends.", "$ref": "#/$defs/name" },
+        "random": {
+          "description": "Loops only. Plays one of the picks now and then.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["every_s", "pick"],
+          "properties": {
+            "every_s": {
+              "type": "array",
+              "items": { "type": "number", "minimum": 0.1, "maximum": 3600 },
+              "minItems": 2,
+              "maxItems": 2
+            },
+            "pick": {
+              "type": "object",
+              "minProperties": 1,
+              "propertyNames": { "$ref": "#/$defs/name" },
+              "additionalProperties": { "type": "integer", "minimum": 1, "maximum": 1000 }
+            }
+          }
+        },
+        "events": {
+          "description": "Frame number (from 1) to event name.",
+          "type": "object",
+          "propertyNames": { "pattern": "^[1-9][0-9]{0,3}$" },
+          "additionalProperties": { "$ref": "#/$defs/name" }
+        },
+        "fallback": { "description": "Animation to use when this one has no frames.", "$ref": "#/$defs/name" },
+        "interruptible": { "type": "boolean" },
+        "anchor": { "$ref": "#/$defs/point" },
+        "hitbox": { "$ref": "#/$defs/rect" }
+      }
+    },
+    "transition": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["from", "to", "via"],
+      "properties": {
+        "from": { "$ref": "#/$defs/state" },
+        "to": { "$ref": "#/$defs/state" },
+        "via": { "$ref": "#/$defs/name" }
+      }
+    },
+    "layer": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["image"],
+      "properties": {
+        "image": { "$ref": "#/$defs/name" },
+        "scroll": { "type": "number", "minimum": 0, "maximum": 4 },
+        "drift": { "type": "number", "minimum": -1000, "maximum": 1000 },
+        "repeat": { "type": "boolean" },
+        "y": { "type": "integer" },
+        "fps": { "$ref": "#/$defs/fps" },
+        "loop": { "type": "boolean" }
+      }
+    }
+  }
+}

@@ -1,0 +1,4 @@
+jsonschema==4.26.0
+lz4==4.4.5
+numpy==2.5.3
+pillow==12.3.0

@@ -1,11 +1,11 @@
 # Built as an ESP-IDF component for the firmware and as a static library for the simulator.
-set(CORE_SRCS src/app.c)
+set(CORE_SRCS src/app.c src/lz4.c src/pack.c src/player.c)
 
 if(ESP_PLATFORM)
-    idf_component_register(SRCS ${CORE_SRCS} INCLUDE_DIRS include REQUIRES lvgl__lvgl)
+    idf_component_register(SRCS ${CORE_SRCS} INCLUDE_DIRS include REQUIRES lvgl__lvgl espressif__cjson)
     return()
 endif()
 
 add_library(pocketpal_core STATIC ${CORE_SRCS})
 target_include_directories(pocketpal_core PUBLIC include)
-target_link_libraries(pocketpal_core PUBLIC lvgl)
+target_link_libraries(pocketpal_core PUBLIC lvgl cjson)
