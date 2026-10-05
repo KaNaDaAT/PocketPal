@@ -1,0 +1,3 @@
+# Keep in sync with GIT_TAG in sim/CMakeLists.txt.
+dependencies:
+  lvgl/lvgl: "9.6.0"

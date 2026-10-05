@@ -1,0 +1,247 @@
+# Pack format, version 1
+
+A pack is a folder with a `pack.json` and PNG images. There are two types:
+
+- `character`: the pet's animations for the home screen and the runner.
+- `scene`: a background made of layers, used on the home screen, in the runner, or both.
+
+You edit the source pack. The PC tool validates it and compiles it into the device format.
+The device never reads PNG.
+
+## Source layout
+
+```
+blob/
+  pack.json
+  idle/0001.png 0002.png ...
+  blink/0001.png ...
+  run/...
+```
+
+- One folder per animation, named after the animation.
+- Frames are PNGs with alpha, played in natural sort order (2 before 10).
+- All frames of one animation have the same size. Different animations may differ.
+- Frame count and frame size come from the files, not from `pack.json`.
+- An animation that uses only defaults needs no entry in `pack.json`. Its folder is enough.
+
+Names of packs, animations and images use lowercase letters, digits and underscores.
+
+## Character pack
+
+```json
+{
+  "$schema": "../../tools/studio/schema/pack.schema.json",
+  "format": 1,
+  "type": "character",
+  "name": "Blob",
+  "fps": 12,
+  "animations": {
+    "idle": {
+      "fps": 8,
+      "loop": true,
+      "random": { "every_s": [4, 10], "pick": { "blink": 3, "look_around": 1 } }
+    },
+    "look_around": { "fps": 10 },
+    "sleep":       { "fps": 3, "loop": true },
+    "run":         { "fps": 24, "loop": true, "events": { "2": "step", "6": "step" } },
+    "walk":        { "fallback": "run" },
+    "dash":        { "durations_ms": [40, 40, 40, 80, 120], "interruptible": false },
+    "jump":        { "fps": 20, "next": "fall" },
+    "fall":        { "fps": 10, "loop": true }
+  },
+  "transitions": [
+    { "from": "any",   "to": "sleep", "via": "lie_down" },
+    { "from": "sleep", "to": "any",   "via": "wake_up" },
+    { "from": "fall",  "to": "run",   "via": "land" }
+  ]
+}
+```
+
+`$schema` is optional. It gives VS Code autocomplete and inline errors.
+
+### Pack fields
+
+| Field | Default | Meaning |
+|---|---|---|
+| format | required | Format version, currently 1 |
+| type | required | `character` |
+| name | required | Display name |
+| id | folder name | Unique id |
+| author | none | Free text |
+| fps | 12 | Default speed for every animation |
+| scale | 1 | Integer upscale on the device. 1 for smooth art, 2 to 4 for pixel art |
+| filter | depends on scale | `nearest` or `linear`. Nearest when scale is above 1 |
+| resize | 1 | Factor the tool applies to source frames before compiling, for art drawn larger than needed |
+| anchor | bottom center | `[x, y]` feet position in frame pixels. Frames line up on this point |
+| hitbox | opaque bounds | `[x, y, w, h]` collision box for the runner, in frame pixels |
+| load | `auto` | RAM hint: `auto`, `all` or `on_demand`. See [design.md](design.md#memory-and-loading) |
+| animations | none | Per animation settings |
+| transitions | none | See Transitions |
+
+### Animation fields
+
+| Field | Default | Meaning |
+|---|---|---|
+| fps | pack fps | Playback speed |
+| durations_ms | none | One duration per frame. Overrides fps. Must match the frame count |
+| loop | false | Repeat until the state changes |
+| next | none | What plays after a non-looping animation ends. Without it the pet logic decides, usually idle |
+| random | none | Loops only. `{ "every_s": [min, max], "pick": { "name": weight } }` plays one of the picks now and then, then resumes |
+| events | none | `{ "frame": "name" }`. Frame numbers start at 1. Unknown event names are ignored |
+| fallback | none | Animation to use when this one has no frames |
+| interruptible | true | When false, a state change waits until the animation finishes |
+| anchor, hitbox | pack value | Per animation override, for example for smaller runner frames |
+
+### Slots
+
+Slots are the animation names the firmware asks for. Any other name is a helper, played through
+`next`, `via`, `random` or `fallback`.
+
+| Group | Slots |
+|---|---|
+| home | idle (required), happy, sad, hungry, tired, eat, sleep, poked, petted, dizzy, startled |
+| runner | walk, run, dash, jump, fall, hurt |
+
+The list grows with the pet logic. A pack never fails because it lacks a newer slot.
+
+Built-in fallbacks for missing slots:
+
+| Missing | Uses |
+|---|---|
+| walk | run |
+| run | walk |
+| dash | run |
+| fall | jump |
+| anything else | idle |
+
+If a chain ends in another missing slot, idle is used. A `fallback` in `pack.json` replaces the
+built-in one.
+
+### Transitions
+
+When the logic changes the state from A to B, the player looks for a rule that matches. If one
+matches, it plays `via` first and then B. Without a rule, B starts directly.
+
+When several rules match, the most specific wins:
+
+1. `from` A and `to` B
+2. `from` any and `to` B
+3. `from` A and `to` any
+
+A `via` animation must not loop. `any` is reserved and cannot be an animation name.
+
+### Timing
+
+- Every animation runs on its own clock in milliseconds. An fps value becomes a per-frame
+  duration.
+- The screen redraws about 30 times per second. Faster animations skip frames but keep their
+  speed, so animations at different fps mix without problems.
+- fps can be 1 to 60. Durations can be 10 ms to 60 s.
+
+### Size
+
+- On-screen size is frame size times scale.
+- Recommended: home pet up to about 300 px, runner character about 100 to 140 px. The tool warns
+  outside these ranges.
+- The visible area is a 466 px circle. The tool preview shows the mask.
+
+## Scene pack
+
+```json
+{
+  "format": 1,
+  "type": "scene",
+  "name": "Meadow",
+  "use": ["home", "runner"],
+  "ground_y": 380,
+  "layers": [
+    { "image": "sky",    "scroll": 0 },
+    { "image": "clouds", "scroll": 0.1, "drift": 4 },
+    { "image": "hills",  "scroll": 0.4 },
+    { "image": "ground", "scroll": 1, "repeat": true }
+  ],
+  "night": { "sky": "sky_night" }
+}
+```
+
+Each image is `<name>.png`, or a folder `<name>/` of frames for an animated layer.
+
+### Scene fields
+
+| Field | Default | Meaning |
+|---|---|---|
+| format, type, name, id, author | | As in character packs, with type `scene` |
+| scale, filter, resize | | As in character packs |
+| use | both | Where it can be selected: `home`, `runner` |
+| ground_y | none | Runner only. The line the character's anchor stands on, in scene pixels from the top |
+| layers | required | Drawn back to front |
+| night | none | `{ "image": "replacement" }` swapped in at night |
+
+### Layer fields
+
+| Field | Default | Meaning |
+|---|---|---|
+| image | required | Image or frame folder name |
+| scroll | 0 | Runner parallax. 0 stays still, 1 moves with the ground |
+| drift | 0 | Own movement to the left in pixels per second, for clouds |
+| repeat | false | Tile horizontally |
+| y | 0 | Vertical offset in scene pixels |
+| fps, loop | pack fps, true | Animated layers only |
+
+At scale 1 a full-screen layer is 466x466. At scale 2 it is 233x233. Layers that scroll should
+be wider than the screen or repeat. The home screen shows the scene at scroll position 0, and
+drift still applies there.
+
+Scenes and characters shown together should use the same scale so pixels match. The pet warns
+on activation if they differ.
+
+## Validation
+
+The tool rejects a pack when:
+
+- a character has no idle
+- frames in one animation differ in size
+- `durations_ms` does not match the frame count
+- `next`, `via`, `fallback`, a `random` pick or a `night` image names something that does not exist
+- a `via` animation loops
+- an animation is named `any`
+- fallbacks form a loop
+- `format` is newer than the tool knows
+
+It warns when:
+
+- the on-screen size is outside the recommended range
+- the pack does not fit the RAM budget fully decoded
+
+## Compiled device format
+
+```
+<id>/
+  manifest.json      every default resolved
+  anim/<name>.bin    frames of one animation
+  img/<name>.bin     scene layers
+```
+
+`manifest.json` holds everything from `pack.json` with defaults filled in, plus per animation:
+frame count, size, group, and byte sizes decoded and compressed. The device plans RAM use from
+the manifest without reading frame data.
+
+`.bin` files are little endian:
+
+| Offset | Size | Field |
+|---|---|---|
+| 0 | 4 | Magic `PPAN` |
+| 4 | 2 | Version, 1 |
+| 6 | 2 | Frame count |
+| 8 | 2 | Width |
+| 10 | 2 | Height |
+| 12 | 1 | Color format. 1 is RGB565 with 8-bit alpha |
+| 13 | 1 | Flags. Bit 0 is LZ4 |
+| 14 | 2 | Reserved |
+| 16 | 16 per frame | Frame table: x, y, w, h of the trimmed area (2 bytes each), data offset (4), data size (4) |
+
+Frame data follows the table. Only the bounding box of non-transparent pixels is stored, and x, y
+place it inside the full frame. Pixels use LVGL's RGB565A8 layout: the color plane, then the
+alpha plane.
+
+The binary layout may still change until M1 is done.
