@@ -22,6 +22,7 @@ FLAG_LZ4 = 1
 HEADER = struct.Struct("<4sHHHHBBH")
 FRAME = struct.Struct("<HHHHII")
 
+SCREEN_PX = 466
 MIN_LZ4_SAVING = 0.1
 RAM_BUDGET = 4 * 1024 * 1024
 HOME_MAX_PX = 300
@@ -67,20 +68,48 @@ class Frame:
 
 def build(pack: SourcePack, out_root: Path) -> Report:
     """Writes <out_root>/<id>/ and replaces an older copy only once the new one is complete."""
-    meta = pack.meta
-    scale = meta.get("scale", 1)
-    nearest = meta.get("filter", "nearest" if scale > 1 else "linear") == "nearest"
-    resize = meta.get("resize", 1)
-
     out_root = Path(out_root)
     out_root.mkdir(parents=True, exist_ok=True)
     dest = out_root / pack.id
     tmp = out_root / f".{pack.id}.tmp"
     if tmp.exists():
         shutil.rmtree(tmp)
-    (tmp / "anim").mkdir(parents=True)
+    tmp.mkdir()
 
     report = Report(pack.id, dest, warnings=list(pack.warnings))
+    meta = pack.meta
+    scale = meta.get("scale", 1)
+    nearest = meta.get("filter", "nearest" if scale > 1 else "linear") == "nearest"
+    manifest = {
+        "format": FORMAT,
+        "type": pack.type,
+        "id": pack.id,
+        "name": meta["name"],
+        "author": meta.get("author", ""),
+        "scale": scale,
+        "filter": "nearest" if nearest else "linear",
+    }
+    if pack.type == "scene":
+        manifest.update(_scene(pack, tmp, report, nearest))
+    else:
+        manifest.update(_character(pack, tmp, report, nearest))
+    (tmp / "manifest.json").write_text(json.dumps(manifest, indent=1) + "\n", encoding="utf-8")
+
+    if pack.type == "character" and report.ram_bytes > RAM_BUDGET:
+        report.warnings.append(
+            f"needs {report.ram_bytes / 2**20:.1f} MB fully decoded, more than the {RAM_BUDGET // 2**20} MB budget"
+        )
+    if dest.exists():
+        shutil.rmtree(dest)
+    tmp.rename(dest)
+    return report
+
+
+def _character(pack: SourcePack, tmp: Path, report: Report, nearest: bool) -> dict:
+    meta = pack.meta
+    scale = meta.get("scale", 1)
+    resize = meta.get("resize", 1)
+    (tmp / "anim").mkdir()
     groups = _groups(pack)
     entries = {}
     for name, anim in sorted(pack.animations.items()):
@@ -94,15 +123,7 @@ def build(pack: SourcePack, out_root: Path) -> Report:
         entries[name] = _entry(pack, anim.settings, name, frames, size, resize, sorted(groups[name]), ram, stored)
         report.anims.append(AnimReport(name, len(frames), size, sorted(groups[name]), ram, stored, compressed))
         _check_size(report, name, size, scale, groups[name])
-
-    manifest = {
-        "format": FORMAT,
-        "type": "character",
-        "id": pack.id,
-        "name": meta["name"],
-        "author": meta.get("author", ""),
-        "scale": scale,
-        "filter": "nearest" if nearest else "linear",
+    return {
         "load": meta.get("load", "auto"),
         "animations": entries,
         "aliases": _aliases(pack),
@@ -110,17 +131,49 @@ def build(pack: SourcePack, out_root: Path) -> Report:
             {"from": t["from"], "to": t["to"], "via": pack.resolve(t["via"])}
             for t in meta.get("transitions", [])
         ],
+        "reactions": meta.get("reactions", {}),
     }
-    (tmp / "manifest.json").write_text(json.dumps(manifest, indent=1) + "\n", encoding="utf-8")
 
-    if report.ram_bytes > RAM_BUDGET:
-        report.warnings.append(
-            f"needs {report.ram_bytes / 2**20:.1f} MB fully decoded, more than the {RAM_BUDGET // 2**20} MB budget"
-        )
-    if dest.exists():
-        shutil.rmtree(dest)
-    tmp.rename(dest)
-    return report
+
+def _scene(pack: SourcePack, tmp: Path, report: Report, nearest: bool) -> dict:
+    meta = pack.meta
+    scale = meta.get("scale", 1)
+    resize = meta.get("resize", 1)
+    night = meta.get("night", {})
+    (tmp / "img").mkdir()
+
+    images = {}
+    for name in sorted({layer["image"] for layer in meta["layers"]} | set(night.values())):
+        frames, size = _load_frames(pack.images[name].frames, resize, nearest)
+        stored, compressed = _write_bin(tmp / "img" / f"{name}.bin", size, frames)
+        ram = sum(len(f.data) for f in frames)
+        images[name] = {"frames": len(frames), "size": list(size), "ram_bytes": ram, "stored_bytes": stored}
+        report.anims.append(AnimReport(name, len(frames), size, ["scene"], ram, stored, compressed))
+
+    fps = meta.get("fps", DEFAULT_FPS)
+    layers = []
+    for layer in meta["layers"]:
+        count = images[layer["image"]]["frames"]
+        entry = {
+            "image": layer["image"],
+            "scroll": layer.get("scroll", 0),
+            "drift": layer.get("drift", 0) * resize,
+            "repeat": layer.get("repeat", False),
+            "y": round(layer.get("y", 0) * resize),
+            "durations_ms": [max(1, round(1000 / layer.get("fps", fps)))] * count,
+            "loop": layer.get("loop", True),
+        }
+        if layer["image"] in night:
+            entry["night"] = night[layer["image"]]
+        layers.append(entry)
+
+    out = {"use": meta.get("use", ["home", "runner"]), "images": images, "layers": layers}
+    canvas = SCREEN_PX / scale
+    if "ground_y" in meta:
+        out["ground_y"] = round(meta["ground_y"] * resize)
+        if not 0 < out["ground_y"] <= canvas:
+            report.warnings.append(f"ground_y {out['ground_y']} is outside the {canvas:.0f} px tall scene")
+    return out
 
 
 def _load_frames(paths: list[Path], resize: float, nearest: bool) -> tuple[list[Frame], tuple[int, int]]:
@@ -243,6 +296,9 @@ def _groups(pack: SourcePack) -> dict[str, set[str]]:
     for group, names in slots.GROUPS.items():
         for name in names:
             mark(name, group)
+    for target in pack.meta.get("reactions", {}).values():
+        if target:
+            mark(target, "home")
     for t in pack.meta.get("transitions", []):
         for end in (t["from"], t["to"]):
             if end == "any":

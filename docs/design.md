@@ -48,24 +48,57 @@ Simulator: MSYS2 UCRT64 gcc, SDL2, CMake, Ninja.
 
 ## Pet
 
-The pet has three needs: hunger, energy and mood. Each drifts over time. The RTC keeps time
-while the board is off, so on wake the pet catches up on the time that passed.
+The pet has three needs (core/src/pet.c), each from 0 to 100:
+
+| Need | Awake, per hour | Asleep, per hour |
+|---|---|---|
+| hunger | +6 | +3 |
+| energy | -5 | +15 |
+| mood | -2, and another -4 while hungry or exhausted | unchanged |
+
+- **Sleep:** the pet sleeps at night (22:00 to 07:00) and whenever its energy drops to 10. It
+  wakes during the day once its energy is back to 60.
+- **Waking it up:** a sleeping pet wakes up from any input except a stroke. That costs some mood,
+  and it stays up for 15 minutes before it can fall asleep again.
+- **Base state:** the state that fits the needs, in this order of priority: sleep, hungry
+  (hunger 70 or more), tired (energy 25 or less), sad (mood 25 or less), otherwise idle.
+- **The pet cannot die.** Neglect only makes it hungry, tired and sad. (This answers one of the
+  open questions, and can be revisited.)
+- **Catching up:** the clock keeps running while the board is off, and on start the pet catches
+  up on the time that passed, in steps of an hour so nights count as nights. Gaps longer than a
+  week count as a week.
+- **Saving:** the pet is saved every minute and after menu actions (NVS on the board, a file in
+  the simulator).
 
 The logic decides which state the pet is in. The pack decides how that state looks and how the
-pet moves between states. States map one to one onto the home slots in
-[pack-format.md](pack-format.md).
+pet moves between states. Inputs trigger reactions (see Reactions in
+[pack-format.md](pack-format.md)), and each pack can remap them.
 
-| Input | Source | Reaction |
+| Input | Source | Default |
 |---|---|---|
-| Tap | touch | poked |
-| Stroke | touch | petted, mood up |
-| Long press | touch | menu |
-| Shake | IMU | wakes up, dizzy |
+| Tap, double tap, stroke, swipes | touch | poked, happy, petted, none |
+| Long press | touch | menu (fixed) |
+| BOOT button | GPIO0 | none, packs can map it |
+| PWR button | AXP2101 through TCA9554 | screen on and off (fixed) |
+| Shake | IMU | dizzy |
 | Loud sound | microphones | startled |
-| Night | RTC | gets tired, sleeps |
-| Charging | PMU | eats or sleeps |
 
-The pet state is saved to NVS regularly and before sleep.
+### Menu
+
+A long press opens the menu. Every level is a list made for the round screen (core/src/menu.c):
+big items in one column, the current choice highlighted. A list that fits stands still in the
+middle, a longer one becomes a wheel that snaps to the middle and fades toward the edges.
+Tapping outside a list closes the menu, and every submenu ends in Back.
+
+| Entry | Contains |
+|---|---|
+| Feed | Apple (hunger -20, mood +2), Sandwich (hunger -40, mood +3), Cake (hunger -15, mood +12). A pet with hunger 10 or less refuses, loses a little mood and looks sad |
+| Play | Jump & Run, greyed out until M3 |
+| Pets | every installed character pack by name |
+| Scenes | None and every installed home scene by name |
+
+Dropdowns were the other option, but on a round screen they open small and close to the edge
+where the circle cuts them off.
 
 ## Runner
 
@@ -119,8 +152,19 @@ How on_demand works:
 The pack can suggest a mode with its `load` field, and a device setting overrides it. The PC
 tool reports a pack's RAM needs in every mode before uploading.
 
-Status: M1 implements `all, decoded` only. The smooth placeholder pack needs 9.1 MB that way, so
-the other modes have to land before smooth packs can run on the board.
+Status (M2): all modes work in the simulator. The smooth placeholder pack needs 9.3 MB fully
+decoded, `auto` keeps it compressed in about 0.8 MB, and `on_demand` with compressed frames runs
+it in under 200 KB.
+
+- The budget is soft. Resident and pinned animations always load, and the pet logs a warning
+  when that goes over.
+- The player pins the playing animation, the one a transition leads to, the loop a random pick
+  returns to, and `next`.
+- Loading is still synchronous. An on_demand state change waits for the card while the old
+  frame stays on screen. Loading in the background, and the logic's prefetch hints, come once
+  real numbers from the board exist.
+- Scene images are always kept decoded and do not count against the character budget.
+- Simulator flags: `--keep`, `--form` and `--budget KB`. The debug line shows the mode in use.
 
 ## Storage
 
@@ -210,8 +254,9 @@ After it arrives:
 
 ## Open questions
 
-- Can the pet die, or only get sad or sick?
-- How does feeding work? Food items, a menu?
+- Foods are built in for now. Should they come from packs instead, with their own images and
+  effects, maybe per character (a cat eats fish)?
+- Should the pet react to the charger (eat or sleep)? Needs the PMU, so M4 at the earliest.
 - Runner obstacles and collectibles: built-in shapes, or part of scene packs?
 - Growth stages (baby, adult) inside one character pack?
 - Sounds in packs?

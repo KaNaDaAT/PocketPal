@@ -1,24 +1,48 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stdint.h>
+
+#include "pocketpal/pack.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
 typedef struct {
-    const char *storage_dir; /**< holds packs/<id>/manifest.json, for example /sdcard */
-    const char *pack_id;     /**< NULL picks the first installed pack */
-    bool debug;              /**< shows pack and state on screen */
+    const char *storage_dir;     /**< holds packs/<id>/manifest.json, for example /sdcard */
+    const char *pack_id;         /**< NULL picks the saved pack, else the first installed one */
+    const char *scene_id;        /**< NULL picks the saved scene, "" none */
+    pack_options_t pack_options; /**< how character frames use RAM. A zero budget means the default */
+    bool debug;                  /**< shows pack, state, needs and RAM on screen */
 } app_config_t;
+
+/** Inputs the platform reports. Touch is handled inside the app. */
+typedef enum {
+    APP_INPUT_BUTTON,      /**< BOOT button, short press */
+    APP_INPUT_BUTTON_HOLD, /**< BOOT button, held */
+    APP_INPUT_SHAKE,
+    APP_INPUT_LOUD_SOUND,
+    APP_INPUT_POWER,       /**< PWR button, short press. Always turns the screen on or off */
+} app_input_t;
 
 /** Builds the UI on the active screen. Call once, with the LVGL lock held. */
 void app_create(const app_config_t *config);
 
-/* Development helpers, used by the simulator keys. Call with the LVGL lock held. */
+/** Reports a button or sensor input. Call with the LVGL lock held. */
+void app_input(app_input_t input);
+
+/** Shows the next installed scene, after the last one none. Same as the menu's Scene button. */
+void app_next_scene(void);
+
+/* Development helpers, used by the simulator. Call with the LVGL lock held. */
+
+/** Shows a state until called with NULL, which hands control back to the pet logic. */
 void app_debug_set_state(const char *state);
 void app_debug_step_state(int delta);
 void app_debug_step_pack(int delta);
+/** Moves the pet's clock forward. */
+void app_debug_advance(int64_t seconds);
 
 #ifdef __cplusplus
 }

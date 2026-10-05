@@ -53,7 +53,12 @@ Names of packs, animations and images use lowercase letters, digits and undersco
     { "from": "any",   "to": "sleep", "via": "lie_down" },
     { "from": "sleep", "to": "any",   "via": "wake_up" },
     { "from": "fall",  "to": "run",   "via": "land" }
-  ]
+  ],
+  "reactions": {
+    "button": "happy",
+    "swipe_up": "backflip",
+    "shake": null
+  }
 }
 ```
 
@@ -77,6 +82,7 @@ Names of packs, animations and images use lowercase letters, digits and undersco
 | load | `auto` | RAM hint: `auto`, `all` or `on_demand`. See [design.md](design.md#memory-and-loading) |
 | animations | none | Per animation settings |
 | transitions | none | See Transitions |
+| reactions | none | See Reactions |
 
 ### Animation fields
 
@@ -136,6 +142,29 @@ A `via` animation must not loop. `any` is reserved and cannot be an animation na
 Setting the current state again restarts it, unless it loops. While a non-interruptible animation
 plays, the newest state request waits until it ends.
 
+### Reactions
+
+`reactions` maps an input to the state or animation it plays. Anything not listed keeps its
+default, and `null` turns a default off.
+
+| Input | Default | Effect on the needs |
+|---|---|---|
+| tap | poked | mood up a little. Five taps within 4 s make the pet dizzy instead |
+| double_tap | happy | mood up a little |
+| stroke | petted | mood up, at most every 1.5 s |
+| swipe_up, swipe_down, swipe_left, swipe_right | none | none |
+| button | none | none (BOOT button, short press) |
+| button_hold | none | none (BOOT button, held) |
+| shake | dizzy | mood down |
+| loud_sound | startled | mood down a little |
+
+- **The effect belongs to the input,** so stroking raises the mood whatever animation a pack plays
+  for it.
+- **A looping reaction** plays for 3 s, then the pet goes back to the state its needs call for.
+- **A sleeping pet** wakes up from any input except a stroke, and plays no reaction.
+- **Fixed inputs** cannot be mapped: long press opens the menu, and the PWR button turns the screen
+  on and off. Holding PWR switches the board off in hardware.
+
 ### Timing
 
 - Every animation runs on its own clock in milliseconds. An fps value becomes a per-frame
@@ -150,11 +179,12 @@ plays, the newest state request waits until it ends.
 - Recommended: home pet up to about 300 px, runner character about 100 to 140 px. The tool warns
   outside these ranges.
 - The visible area is a 466 px circle. The tool preview shows the mask.
+- With a scale above 1 and the nearest filter, the device scales pixel art up itself: character
+  frames each time one is shown, scene images once when the scene opens. Frames stay small in
+  RAM and the pixels stay crisp to the edge. (LVGL's own scaling would cut off the last scaled
+  pixels at the right and bottom edges.)
 
 ## Scene pack
-
-Scenes are part of M2. The schema already covers them, but the tool and the device do not handle
-them yet.
 
 ```json
 {
@@ -182,9 +212,9 @@ Each image is `<name>.png`, or a folder `<name>/` of frames for an animated laye
 | format, type, name, id, author | | As in character packs, with type `scene` |
 | scale, filter, resize | | As in character packs |
 | use | both | Where it can be selected: `home`, `runner` |
-| ground_y | none | Runner only. The line the character's anchor stands on, in scene pixels from the top |
+| ground_y | none | The line the character's anchor stands on, in scene pixels from the top. Without it the pet stands a bit below the middle |
 | layers | required | Drawn back to front |
-| night | none | `{ "image": "replacement" }` swapped in at night |
+| night | none | `{ "image": "replacement" }` swapped in at night (22:00 to 07:00). The replacement needs the same size and frame count |
 
 ### Layer fields
 
@@ -193,7 +223,7 @@ Each image is `<name>.png`, or a folder `<name>/` of frames for an animated laye
 | image | required | Image or frame folder name |
 | scroll | 0 | Runner parallax. 0 stays still, 1 moves with the ground |
 | drift | 0 | Own movement to the left in pixels per second, for clouds |
-| repeat | false | Tile horizontally |
+| repeat | false | Tile horizontally. Without repeat a layer is centered, and a drifting one wraps around the screen |
 | y | 0 | Vertical offset in scene pixels |
 | fps, loop | pack fps, true | Animated layers only |
 
@@ -201,8 +231,8 @@ At scale 1 a full-screen layer is 466x466. At scale 2 it is 233x233. Layers that
 be wider than the screen or repeat. The home screen shows the scene at scroll position 0, and
 drift still applies there.
 
-Scenes and characters shown together should use the same scale so pixels match. The pet warns
-on activation if they differ.
+Scenes and characters shown together should use the same scale so pixels match. The pet loads
+scene images fully decoded, outside the character's RAM budget.
 
 ## Validation
 
@@ -211,7 +241,7 @@ The tool rejects a pack when:
 - a character has no idle
 - frames in one animation differ in size
 - `durations_ms` does not match the frame count
-- `next`, `via`, `fallback`, a `random` pick or a `night` image names something that does not exist
+- `next`, `via`, `fallback`, a `random` pick, a reaction or a `night` image names something that does not exist
 - a `via` animation loops
 - `random` is set on an animation that does not loop
 - an event sits on a frame that does not exist
@@ -264,3 +294,7 @@ Frame data follows the table. Only the bounding box of non-transparent pixels is
 place it inside the full frame. Pixels use LVGL's RGB565A8 layout: the color plane, then the
 alpha plane. With the LZ4 flag, each frame is its own raw LZ4 block, so frames decode one at a
 time. A frame with no opaque pixels has w and h 0 and no data.
+
+A compiled scene has `img/<name>.bin` files in the same format, one per image, and its manifest
+lists `images` (frame count, size and byte sizes per image) and `layers` (image, night image,
+scroll, drift, repeat, y, `durations_ms` and loop, in scene pixels after `resize`).

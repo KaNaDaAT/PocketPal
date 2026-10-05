@@ -26,6 +26,15 @@
       "additionalProperties": { "$ref": "#/$defs/animation" }
     },
     "transitions": { "type": "array", "items": { "$ref": "#/$defs/transition" } },
+    "reactions": {
+      "description": "Input to the state or animation it plays. null turns a default reaction off.",
+      "type": "object",
+      "propertyNames": {
+        "enum": ["tap", "double_tap", "stroke", "swipe_up", "swipe_down", "swipe_left", "swipe_right",
+                 "button", "button_hold", "shake", "loud_sound"]
+      },
+      "additionalProperties": { "anyOf": [{ "$ref": "#/$defs/name" }, { "type": "null" }] }
+    },
     "use": {
       "description": "Where the scene can be selected.",
       "type": "array",
@@ -48,7 +57,9 @@
   },
   "else": {
     "required": ["layers"],
-    "properties": { "animations": false, "transitions": false, "anchor": false, "hitbox": false, "load": false }
+    "properties": {
+      "animations": false, "transitions": false, "reactions": false, "anchor": false, "hitbox": false, "load": false
+    }
   },
   "$defs": {
     "name": {

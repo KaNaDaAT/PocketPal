@@ -18,7 +18,7 @@ typedef void (*player_done_cb_t)(player_t *player, const char *state, void *user
 typedef void (*player_event_cb_t)(player_t *player, const char *event, void *user);
 
 /** Starts in the idle state. The pack must outlive the player. */
-player_t *player_create(lv_obj_t *parent, const pack_t *pack);
+player_t *player_create(lv_obj_t *parent, pack_t *pack);
 void player_delete(player_t *player);
 
 /** Screen point where the animation's anchor (the feet) sits. */

@@ -20,7 +20,8 @@ def _mb(n: int) -> str:
 
 
 def _print_report(report: compiler.Report) -> None:
-    print(f"{report.pack_id}: {len(report.anims)} animations, "
+    kind = "images" if all(a.groups == ["scene"] for a in report.anims) else "animations"
+    print(f"{report.pack_id}: {len(report.anims)} {kind}, "
           f"{_mb(report.ram_bytes)} in RAM, {_mb(report.stored_bytes)} stored, written to {report.out_dir}")
     for a in report.anims:
         lz4 = " lz4" if a.compressed else ""
@@ -40,7 +41,10 @@ def cmd_validate(args: argparse.Namespace) -> None:
     pack = load(args.pack)
     for w in pack.warnings:
         print(f"warning: {w}")
-    print(f"ok: {pack.id}, {sum(1 for a in pack.animations.values() if a.frames)} animations")
+    if pack.type == "scene":
+        print(f"ok: {pack.id}, scene with {len(pack.meta['layers'])} layers")
+    else:
+        print(f"ok: {pack.id}, {sum(1 for a in pack.animations.values() if a.frames)} animations")
 
 
 def cmd_build(args: argparse.Namespace) -> None:
@@ -54,10 +58,11 @@ def cmd_deploy(args: argparse.Namespace) -> None:
 def cmd_placeholder(args: argparse.Namespace) -> None:
     styles = ("pixel", "smooth") if args.style == "both" else (args.style,)
     for style in styles:
-        root = placeholder.generate(args.out, style)
-        print(f"generated {root}")
-        if args.deploy:
-            _build(root, SIM_PACKS)
+        for generate in (placeholder.generate, placeholder.generate_scene):
+            root = generate(args.out, style)
+            print(f"generated {root}")
+            if args.deploy:
+                _build(root, SIM_PACKS)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -77,7 +82,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("pack", type=Path)
     p.set_defaults(func=cmd_deploy)
 
-    p = sub.add_parser("placeholder", help="generate the placeholder blob packs")
+    p = sub.add_parser("placeholder", help="generate the placeholder blob and meadow packs")
     p.add_argument("--style", choices=("pixel", "smooth", "both"), default="both")
     p.add_argument("-o", "--out", type=Path, default=BUILD_DIR / "packs")
     p.add_argument("--deploy", action="store_true", help="also deploy them to the simulator")

@@ -6,8 +6,8 @@ Working title. A pocket pet with minigames for the Waveshare ESP32-S3-Touch-AMOL
 - [Design](docs/design.md)
 - [Pack format](docs/pack-format.md)
 
-Status: M1. Packs are checked and compiled by the PC tool and played in the simulator. The
-firmware builds. The board has not arrived yet.
+Status: M2. In the simulator the pet has needs, sleeps at night, reacts to touch, buttons and
+sensors, and stands in a scene. The firmware builds. The board has not arrived yet.
 
 ## Layout
 
@@ -24,7 +24,7 @@ firmware builds. The board has not arrived yet.
 The script creates its Python environment on first use:
 
 ```powershell
-.\tools\studio\studio.ps1 placeholder --deploy   # draw the placeholder packs and install them in the simulator
+.\tools\studio\studio.ps1 placeholder --deploy   # draw the placeholder pets and scenes, install them in the simulator
 .\tools\studio\studio.ps1 validate path\to\pack  # check a pack
 .\tools\studio\studio.ps1 deploy path\to\pack    # compile it into the simulator storage
 .\tools\studio\studio.ps1 build path\to\pack     # compile it into build\compiled
@@ -47,18 +47,38 @@ Build and run from PowerShell:
 .\sim\build.ps1 -Run
 ```
 
-It plays the packs in `sim\storage\packs`, which `studio.ps1 deploy` fills.
+It plays the packs in `sim\storage\packs`, which `studio.ps1 deploy` fills. Next to the round
+screen a **Board** window has the board's BOOT and PWR buttons (hold BOOT for a long press), the
+two sensors (shake, loud sound) and debug actions (time, states, pets, scenes).
+
+Hold on the screen for the menu: Feed (pick a food), Play, Pets and Scenes (pick from a list).
+Scenes also change with the Board window's Next scene button or the C key.
 
 | Input | Does |
 |---|---|
-| Click | poke |
-| Left, Right | previous or next state |
+| Click, double click | tap, double tap |
+| Drag back and forth | stroke |
+| Quick drag | swipe |
+| Hold | menu |
+| B, H | BOOT button, BOOT button held |
+| S, N | shake, loud sound |
+| P | PWR button (screen off and on) |
+| F | one hour later |
+| Left, Right | show the previous or next state |
+| I | hand the state back to the pet logic |
 | Up, Down | previous or next pack |
-| Space | poke |
-| I | back to idle |
+| C | next scene |
 
-Options: `--pack ID`, `--state NAME`, `--storage DIR`, and `--snapshot out.png --after MS` to save
-a screenshot and exit. Set `MSYS2_ROOT` if MSYS2 is not in `C:\msys64`.
+Options:
+- `--pack ID`, `--scene ID` (empty for none), `--state NAME`, `--storage DIR`, `--advance HOURS`
+- `--keep auto|all|on_demand`, `--form auto|decoded|compressed`, `--budget KB` for the RAM modes
+- `--snapshot out.png --after MS` saves a screenshot and exits
+- `--do MS:ACTION[:ARGS]` plays scripted input, for example `--do 300:long:233,300` or
+  `--do 500:swipe:up`. Actions: `tap`, `double`, `long`, `stroke` (take `X,Y`), `swipe`, `key`.
+  A trailing `@board` sends it to the Board window
+- `--board` keeps the Board window open in snapshot runs and saves it as `OUT_board.png`
+
+`.\sim\build.ps1 -Test` runs the core tests. Set `MSYS2_ROOT` if MSYS2 is not in `C:\msys64`.
 
 ## Firmware
 

@@ -4,110 +4,16 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "cJSON.h"
-#include "lz4.h"
+#include "frames.h"
+#include "manifest.h"
 #include "pocketpal/hal.h"
 
 #define FORMAT 1
-#define MANIFEST_MAX (256 * 1024)
-#define BIN_MAX (64 * 1024 * 1024)
-#define BIN_VERSION 1
-#define BIN_HEADER 16
-#define BIN_FRAME 16
-#define COLOR_RGB565A8 1
-#define FLAG_LZ4 1
-#define BYTES_PER_PIXEL 3
 #define FRAMES_MAX 4096
 #define SIZE_MAX_PX 2048
-#define PATH_LEN 256
+#define BYTES_PER_PIXEL 3
 
-static uint16_t rd16(const uint8_t *p)
-{
-    return (uint16_t)(p[0] | p[1] << 8);
-}
-
-static uint32_t rd32(const uint8_t *p)
-{
-    return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
-}
-
-/** Reads a whole file into a malloc'd, zero-terminated buffer. */
-static uint8_t *file_read(const char *path, size_t max, size_t *len)
-{
-    FILE *f = fopen(path, "rb");
-    if (!f) {
-        return NULL;
-    }
-    uint8_t *buf = NULL;
-    long size = -1;
-    if (fseek(f, 0, SEEK_END) == 0) {
-        size = ftell(f);
-    }
-    if (size >= 0 && (size_t)size <= max && fseek(f, 0, SEEK_SET) == 0) {
-        buf = malloc((size_t)size + 1);
-        if (buf && fread(buf, 1, (size_t)size, f) == (size_t)size) {
-            buf[size] = 0;
-            *len = (size_t)size;
-        } else {
-            free(buf);
-            buf = NULL;
-        }
-    }
-    fclose(f);
-    return buf;
-}
-
-/** Names end up in file paths, so only the characters the tool allows get through. */
-static bool name_copy(char *dst, size_t cap, const char *src)
-{
-    size_t n = 0;
-    for (; src && src[n]; n++) {
-        const char c = src[n];
-        if (n + 1 >= cap || !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_')) {
-            return false;
-        }
-        dst[n] = c;
-    }
-    dst[n] = 0;
-    return n > 0;
-}
-
-static const cJSON *field(const cJSON *obj, const char *key)
-{
-    return cJSON_GetObjectItemCaseSensitive(obj, key);
-}
-
-static bool json_name(char *dst, size_t cap, const cJSON *item)
-{
-    return cJSON_IsString(item) && name_copy(dst, cap, item->valuestring);
-}
-
-static bool json_int(const cJSON *item, int32_t min, int32_t max, int32_t *out)
-{
-    if (!cJSON_IsNumber(item) || item->valuedouble < min || item->valuedouble > max) {
-        return false;
-    }
-    *out = (int32_t)item->valuedouble;
-    return true;
-}
-
-/** Reads an array of exactly `count` integers. */
-static bool json_ints(const cJSON *arr, int count, int32_t min, int32_t max, int32_t *out)
-{
-    if (!cJSON_IsArray(arr) || cJSON_GetArraySize(arr) != count) {
-        return false;
-    }
-    int i = 0;
-    const cJSON *item;
-    cJSON_ArrayForEach(item, arr) {
-        if (!json_int(item, min, max, &out[i++])) {
-            return false;
-        }
-    }
-    return true;
-}
-
-static const pack_anim_t *find(const pack_t *pack, const char *name)
+static pack_anim_t *find(const pack_t *pack, const char *name)
 {
     for (uint16_t i = 0; i < pack->anim_count; i++) {
         if (strcmp(pack->anims[i].name, name) == 0) {
@@ -117,89 +23,16 @@ static const pack_anim_t *find(const pack_t *pack, const char *name)
     return NULL;
 }
 
-static const pack_anim_t *json_anim(const pack_t *pack, const cJSON *item)
+static pack_anim_t *json_anim(const pack_t *pack, const cJSON *item)
 {
     return cJSON_IsString(item) ? find(pack, item->valuestring) : NULL;
-}
-
-/** Checks the frame table of an animation file and decodes every frame into one bulk block. */
-static bool frames_parse(pack_anim_t *a, const uint8_t *buf, size_t len)
-{
-    if (len < BIN_HEADER + (size_t)a->frame_count * BIN_FRAME || memcmp(buf, "PPAN", 4) != 0 ||
-        rd16(buf + 4) != BIN_VERSION || rd16(buf + 6) != a->frame_count || rd16(buf + 8) != a->w ||
-        rd16(buf + 10) != a->h || buf[12] != COLOR_RGB565A8) {
-        return false;
-    }
-    const bool lz4 = buf[13] & FLAG_LZ4;
-
-    size_t total = 0;
-    for (uint16_t i = 0; i < a->frame_count; i++) {
-        const uint8_t *e = buf + BIN_HEADER + (size_t)i * BIN_FRAME;
-        const uint32_t x = rd16(e), y = rd16(e + 2), w = rd16(e + 4), h = rd16(e + 6);
-        const uint32_t off = rd32(e + 8), size = rd32(e + 12);
-        const size_t pixels = (size_t)w * h * BYTES_PER_PIXEL;
-        if (x + w > a->w || y + h > a->h || off > len || size > len - off || (!lz4 && size != pixels)) {
-            return false;
-        }
-        total += pixels;
-    }
-    if (total) {
-        a->pixels = hal_bulk_alloc(total);
-        if (!a->pixels) {
-            LV_LOG_WARN("pack: no memory for %s (%u bytes)", a->name, (unsigned)total);
-            return false;
-        }
-    }
-
-    uint8_t *dst = a->pixels;
-    for (uint16_t i = 0; i < a->frame_count; i++) {
-        const uint8_t *e = buf + BIN_HEADER + (size_t)i * BIN_FRAME;
-        const uint16_t w = rd16(e + 4), h = rd16(e + 6);
-        const uint32_t off = rd32(e + 8), size = rd32(e + 12);
-        const size_t pixels = (size_t)w * h * BYTES_PER_PIXEL;
-        if (lz4) {
-            if (!lz4_decode(buf + off, size, dst, pixels)) {
-                return false;
-            }
-        } else if (pixels) {
-            memcpy(dst, buf + off, pixels);
-        }
-        pack_frame_t *f = &a->frames[i];
-        f->x = (int16_t)rd16(e);
-        f->y = (int16_t)rd16(e + 2);
-        f->img.header.magic = LV_IMAGE_HEADER_MAGIC;
-        f->img.header.cf = LV_COLOR_FORMAT_RGB565A8;
-        f->img.header.w = w;
-        f->img.header.h = h;
-        f->img.header.stride = w * 2;
-        f->img.data_size = (uint32_t)pixels;
-        f->img.data = dst;
-        dst += pixels;
-    }
-    return true;
-}
-
-static bool frames_load(pack_anim_t *a, const char *dir)
-{
-    char path[PATH_LEN];
-    if (snprintf(path, sizeof path, "%s/anim/%s.bin", dir, a->name) >= (int)sizeof path) {
-        return false;
-    }
-    size_t len = 0;
-    uint8_t *buf = file_read(path, BIN_MAX, &len);
-    const bool ok = buf && frames_parse(a, buf, len);
-    free(buf);
-    if (!ok) {
-        LV_LOG_WARN("pack: cannot load %s", path);
-    }
-    return ok;
 }
 
 static bool random_parse(const pack_t *pack, pack_anim_t *a, const cJSON *random)
 {
     int32_t every[2];
-    const cJSON *picks = field(random, "pick");
-    if (!json_ints(field(random, "every_ms"), 2, 1, 3600000, every) || every[0] > every[1] ||
+    const cJSON *picks = manifest_field(random, "pick");
+    if (!manifest_ints(manifest_field(random, "every_ms"), 2, 1, 3600000, every) || every[0] > every[1] ||
         !cJSON_IsArray(picks) || cJSON_GetArraySize(picks) < 1) {
         return false;
     }
@@ -217,7 +50,7 @@ static bool random_parse(const pack_t *pack, pack_anim_t *a, const cJSON *random
         int32_t weight;
         if (!cJSON_IsArray(pick) || cJSON_GetArraySize(pick) != 2 ||
             !(p->anim = json_anim(pack, cJSON_GetArrayItem(pick, 0))) ||
-            !json_int(cJSON_GetArrayItem(pick, 1), 1, 1000, &weight)) {
+            !manifest_int(cJSON_GetArrayItem(pick, 1), 1, 1000, &weight)) {
             return false;
         }
         p->weight = (uint16_t)weight;
@@ -241,8 +74,8 @@ static bool events_parse(pack_anim_t *a, const cJSON *events)
         pack_event_t *e = &a->events[i++];
         int32_t frame;
         if (!cJSON_IsArray(ev) || cJSON_GetArraySize(ev) != 2 ||
-            !json_int(cJSON_GetArrayItem(ev, 0), 0, a->frame_count - 1, &frame) ||
-            !json_name(e->name, sizeof e->name, cJSON_GetArrayItem(ev, 1))) {
+            !manifest_int(cJSON_GetArrayItem(ev, 0), 0, a->frame_count - 1, &frame) ||
+            !manifest_name(e->name, sizeof e->name, cJSON_GetArrayItem(ev, 1))) {
             return false;
         }
         e->frame = (uint16_t)frame;
@@ -250,14 +83,15 @@ static bool events_parse(pack_anim_t *a, const cJSON *events)
     return true;
 }
 
-static bool anim_parse(const pack_t *pack, pack_anim_t *a, const cJSON *e, const char *dir)
+static bool anim_parse(const pack_t *pack, pack_anim_t *a, const cJSON *e)
 {
-    int32_t count, size[2], anchor[2], hitbox[4];
-    const cJSON *durations = field(e, "durations_ms");
-    if (!json_int(field(e, "frames"), 1, FRAMES_MAX, &count) ||
-        !json_ints(field(e, "size"), 2, 1, SIZE_MAX_PX, size) ||
-        !json_ints(field(e, "anchor"), 2, INT16_MIN, INT16_MAX, anchor) ||
-        !json_ints(field(e, "hitbox"), 4, INT16_MIN, INT16_MAX, hitbox) ||
+    int32_t count, size[2], anchor[2], hitbox[4], ram, stored;
+    const cJSON *durations = manifest_field(e, "durations_ms");
+    if (!manifest_int(manifest_field(e, "frames"), 1, FRAMES_MAX, &count) ||
+        !manifest_ints(manifest_field(e, "size"), 2, 1, SIZE_MAX_PX, size) ||
+        !manifest_ints(manifest_field(e, "anchor"), 2, INT16_MIN, INT16_MAX, anchor) ||
+        !manifest_ints(manifest_field(e, "hitbox"), 4, INT16_MIN, INT16_MAX, hitbox) ||
+        !manifest_int(manifest_field(e, "ram_bytes"), 0, INT32_MAX, &ram) || !manifest_int(manifest_field(e, "stored_bytes"), 0, INT32_MAX, &stored) ||
         !cJSON_IsArray(durations) || cJSON_GetArraySize(durations) != count) {
         return false;
     }
@@ -269,8 +103,10 @@ static bool anim_parse(const pack_t *pack, pack_anim_t *a, const cJSON *e, const
     for (int i = 0; i < 4; i++) {
         a->hitbox[i] = (int16_t)hitbox[i];
     }
-    a->loop = cJSON_IsTrue(field(e, "loop"));
-    a->interruptible = !cJSON_IsFalse(field(e, "interruptible"));
+    a->ram_bytes = (uint32_t)ram;
+    a->stored_bytes = (uint32_t)stored;
+    a->loop = cJSON_IsTrue(manifest_field(e, "loop"));
+    a->interruptible = !cJSON_IsFalse(manifest_field(e, "interruptible"));
     a->frames = calloc(a->frame_count, sizeof *a->frames);
     if (!a->frames) {
         return false;
@@ -280,20 +116,17 @@ static bool anim_parse(const pack_t *pack, pack_anim_t *a, const cJSON *e, const
     const cJSON *d;
     cJSON_ArrayForEach(d, durations) {
         int32_t ms;
-        if (!json_int(d, 1, 60000, &ms)) {
+        if (!manifest_int(d, 1, 60000, &ms)) {
             return false;
         }
         a->frames[i++].duration_ms = (uint16_t)ms;
     }
 
-    const cJSON *next = field(e, "next");
-    const cJSON *random = field(e, "random");
-    const cJSON *events = field(e, "events");
-    if ((next && !(a->next = json_anim(pack, next))) || (random && !random_parse(pack, a, random)) ||
-        (events && !events_parse(a, events))) {
-        return false;
-    }
-    return frames_load(a, dir);
+    const cJSON *next = manifest_field(e, "next");
+    const cJSON *random = manifest_field(e, "random");
+    const cJSON *events = manifest_field(e, "events");
+    return !(next && !(a->next = json_anim(pack, next))) && !(random && !random_parse(pack, a, random)) &&
+           !(events && !events_parse(a, events));
 }
 
 static bool aliases_parse(pack_t *pack, const cJSON *aliases)
@@ -311,7 +144,7 @@ static bool aliases_parse(pack_t *pack, const cJSON *aliases)
     const cJSON *item;
     cJSON_ArrayForEach(item, aliases) {
         pack_alias_t *a = &pack->aliases[i++];
-        if (!name_copy(a->slot, sizeof a->slot, item->string) || !(a->anim = json_anim(pack, item))) {
+        if (!manifest_name_copy(a->slot, sizeof a->slot, item->string) || !(a->anim = json_anim(pack, item))) {
             return false;
         }
     }
@@ -333,24 +166,51 @@ static bool transitions_parse(pack_t *pack, const cJSON *transitions)
     const cJSON *item;
     cJSON_ArrayForEach(item, transitions) {
         pack_transition_t *t = &pack->transitions[i++];
-        if (!json_name(t->from, sizeof t->from, field(item, "from")) ||
-            !json_name(t->to, sizeof t->to, field(item, "to")) || !(t->via = json_anim(pack, field(item, "via")))) {
+        if (!manifest_name(t->from, sizeof t->from, manifest_field(item, "from")) ||
+            !manifest_name(t->to, sizeof t->to, manifest_field(item, "to")) || !(t->via = json_anim(pack, manifest_field(item, "via")))) {
             return false;
         }
     }
     return true;
 }
 
-static bool manifest_parse(pack_t *pack, const cJSON *root, const char *dir)
+/** Optional, so manifests from before reactions existed still load. */
+static bool reactions_parse(pack_t *pack, const cJSON *reactions)
+{
+    if (!reactions) {
+        return true;
+    }
+    if (!cJSON_IsObject(reactions)) {
+        return false;
+    }
+    const int count = cJSON_GetArraySize(reactions);
+    pack->reactions = calloc(count ? count : 1, sizeof *pack->reactions);
+    if (!pack->reactions) {
+        return false;
+    }
+    pack->reaction_count = (uint16_t)count;
+    int i = 0;
+    const cJSON *item;
+    cJSON_ArrayForEach(item, reactions) {
+        pack_reaction_t *r = &pack->reactions[i++];
+        if (!manifest_name_copy(r->input, sizeof r->input, item->string) ||
+            !(cJSON_IsNull(item) || manifest_name(r->state, sizeof r->state, item))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool manifest_parse(pack_t *pack, const cJSON *root)
 {
     int32_t format, scale;
-    const cJSON *type = field(root, "type");
-    const cJSON *name = field(root, "name");
-    const cJSON *filter = field(root, "filter");
-    const cJSON *anims = field(root, "animations");
-    if (!json_int(field(root, "format"), FORMAT, FORMAT, &format) || !cJSON_IsString(type) ||
-        strcmp(type->valuestring, "character") != 0 || !json_name(pack->id, sizeof pack->id, field(root, "id")) ||
-        !cJSON_IsString(name) || !json_int(field(root, "scale"), 1, 8, &scale) || !cJSON_IsString(filter) ||
+    const cJSON *type = manifest_field(root, "type");
+    const cJSON *name = manifest_field(root, "name");
+    const cJSON *filter = manifest_field(root, "filter");
+    const cJSON *anims = manifest_field(root, "animations");
+    if (!manifest_int(manifest_field(root, "format"), FORMAT, FORMAT, &format) || !cJSON_IsString(type) ||
+        strcmp(type->valuestring, "character") != 0 || !manifest_name(pack->id, sizeof pack->id, manifest_field(root, "id")) ||
+        !cJSON_IsString(name) || !manifest_int(manifest_field(root, "scale"), 1, 8, &scale) || !cJSON_IsString(filter) ||
         !cJSON_IsObject(anims)) {
         return false;
     }
@@ -366,37 +226,160 @@ static bool manifest_parse(pack_t *pack, const cJSON *root, const char *dir)
     int i = 0;
     const cJSON *item;
     cJSON_ArrayForEach(item, anims) {
-        if (!name_copy(pack->anims[i++].name, PACK_NAME_MAX, item->string)) {
+        if (!manifest_name_copy(pack->anims[i++].name, PACK_NAME_MAX, item->string)) {
             return false;
         }
     }
     i = 0;
     cJSON_ArrayForEach(item, anims) {
-        if (!anim_parse(pack, &pack->anims[i++], item, dir)) {
+        if (!anim_parse(pack, &pack->anims[i++], item)) {
             return false;
         }
     }
     pack->idle = find(pack, "idle");
-    return pack->idle && aliases_parse(pack, field(root, "aliases")) &&
-           transitions_parse(pack, field(root, "transitions"));
+    return pack->idle && aliases_parse(pack, manifest_field(root, "aliases")) &&
+           transitions_parse(pack, manifest_field(root, "transitions")) && reactions_parse(pack, manifest_field(root, "reactions"));
 }
 
-pack_t *pack_load(const char *dir)
+/** Picks keep and form from the device options, the pack's own hint and the sizes. */
+static void mode_pick(pack_t *pack, const pack_options_t *opt, const cJSON *root)
 {
-    char path[PATH_LEN];
-    if (snprintf(path, sizeof path, "%s/manifest.json", dir) >= (int)sizeof path) {
-        return NULL;
+    size_t ram = 0, stored = 0;
+    for (uint16_t i = 0; i < pack->anim_count; i++) {
+        const pack_anim_t *a = &pack->anims[i];
+        ram += a->ram_bytes;
+        stored += a->stored_bytes;
+        const size_t frame = (size_t)a->w * a->h * BYTES_PER_PIXEL;
+        if (frame > pack->max_frame_bytes) {
+            pack->max_frame_bytes = frame;
+        }
     }
-    size_t len = 0;
-    char *text = (char *)file_read(path, MANIFEST_MAX, &len);
-    if (!text) {
-        LV_LOG_WARN("pack: cannot read %s", path);
-        return NULL;
+    pack_keep_t keep = opt->keep;
+    if (keep == PACK_KEEP_AUTO) {
+        const cJSON *hint = manifest_field(root, "load");
+        if (cJSON_IsString(hint) && strcmp(hint->valuestring, "all") == 0) {
+            keep = PACK_KEEP_ALL;
+        } else if (cJSON_IsString(hint) && strcmp(hint->valuestring, "on_demand") == 0) {
+            keep = PACK_KEEP_ON_DEMAND;
+        }
     }
-    cJSON *root = cJSON_ParseWithLength(text, len);
-    free(text);
+    const pack_form_t form = opt->form;
+    pack->budget = opt->budget;
+    switch (keep) {
+    case PACK_KEEP_ALL:
+        pack->keep_all = true;
+        pack->compressed = form == PACK_FORM_COMPRESSED || (form == PACK_FORM_AUTO && ram > opt->budget);
+        break;
+    case PACK_KEEP_ON_DEMAND:
+        pack->keep_all = false;
+        pack->compressed = form != PACK_FORM_DECODED;
+        break;
+    case PACK_KEEP_AUTO:
+        if (form != PACK_FORM_COMPRESSED && ram <= opt->budget) {
+            pack->keep_all = true;
+            pack->compressed = false;
+        } else if (form != PACK_FORM_DECODED && stored <= opt->budget) {
+            pack->keep_all = true;
+            pack->compressed = true;
+        } else {
+            pack->keep_all = false;
+            pack->compressed = form != PACK_FORM_DECODED;
+        }
+        break;
+    }
+    pack->upscale = pack->scale > 1 && pack->nearest;
+    if (pack->compressed || pack->upscale) {
+        pack->scratch_bytes = pack->max_frame_bytes * (pack->upscale ? pack->scale * pack->scale : 1);
+    }
+    LV_LOG_USER("pack %s: %s, %s, %u KB decoded, %u KB stored, budget %u KB", pack->id,
+                pack->keep_all ? "all" : "on demand", pack->compressed ? "compressed" : "decoded",
+                (unsigned)(ram / 1024), (unsigned)(stored / 1024), (unsigned)(opt->budget / 1024));
+}
+
+static bool anim_load(pack_t *pack, pack_anim_t *a)
+{
+    char path[PACK_PATH_MAX + PACK_NAME_MAX + 16];
+    snprintf(path, sizeof path, "%s/anim/%s.bin", pack->dir, a->name);
+    if (!frames_load(path, a->frame_count, a->w, a->h, pack->compressed, a->frames, &a->data)) {
+        return false;
+    }
+    a->loaded = true;
+    pack->used += a->data.bytes;
+    return true;
+}
+
+static void anim_unload(pack_t *pack, pack_anim_t *a)
+{
+    pack->used -= a->data.bytes;
+    frames_free(&a->data, a->frames, a->frame_count);
+    a->loaded = false;
+}
+
+/** Drops the least recently used animations until `need` more bytes fit in the budget. */
+static void evict(pack_t *pack, size_t need)
+{
+    while (pack->used + need > pack->budget) {
+        pack_anim_t *victim = NULL;
+        for (uint16_t i = 0; i < pack->anim_count; i++) {
+            pack_anim_t *a = &pack->anims[i];
+            if (a->loaded && !a->pins && !a->resident &&
+                (!victim || lv_tick_elaps(a->last_used) > lv_tick_elaps(victim->last_used))) {
+                victim = a;
+            }
+        }
+        if (!victim) {
+            return;
+        }
+        anim_unload(pack, victim);
+    }
+}
+
+bool pack_peek(const char *dir, pack_info_t *info)
+{
+    memset(info, 0, sizeof *info);
+    cJSON *root = manifest_read(dir);
+    const cJSON *type = manifest_field(root, "type");
+    const cJSON *name = manifest_field(root, "name");
+    const bool ok = cJSON_IsString(type) && snprintf(info->type, sizeof info->type, "%s", type->valuestring) <
+                                                (int)sizeof info->type;
+    if (cJSON_IsString(name)) {
+        snprintf(info->name, sizeof info->name, "%s", name->valuestring);
+    }
+    const cJSON *use;
+    cJSON_ArrayForEach(use, manifest_field(root, "use")) {
+        if (cJSON_IsString(use)) {
+            info->home |= strcmp(use->valuestring, "home") == 0;
+            info->runner |= strcmp(use->valuestring, "runner") == 0;
+        }
+    }
+    cJSON_Delete(root);
+    return ok;
+}
+
+pack_t *pack_load(const char *dir, const pack_options_t *options)
+{
+    const pack_options_t defaults = {PACK_KEEP_AUTO, PACK_FORM_AUTO, PACK_DEFAULT_BUDGET};
+    const pack_options_t *opt = options ? options : &defaults;
+    cJSON *root = manifest_read(dir);
     pack_t *pack = calloc(1, sizeof *pack);
-    const bool ok = root && pack && manifest_parse(pack, root, dir);
+    bool ok = root && pack && snprintf(pack->dir, sizeof pack->dir, "%s", dir) < (int)sizeof pack->dir &&
+              manifest_parse(pack, root);
+    if (ok) {
+        mode_pick(pack, opt, root);
+        if (pack->compressed && pack->upscale) {
+            ok = (pack->decode_tmp = hal_bulk_alloc(pack->max_frame_bytes)) != NULL;
+        }
+        pack->idle->resident = true;
+        for (uint16_t i = 0; i < pack->idle->pick_count; i++) {
+            pack->idle->picks[i].anim->resident = true;
+        }
+        for (uint16_t i = 0; ok && i < pack->anim_count; i++) {
+            pack_anim_t *a = &pack->anims[i];
+            if (pack->keep_all || a->resident) {
+                ok = anim_load(pack, a);
+            }
+        }
+    }
     cJSON_Delete(root);
     if (!ok) {
         LV_LOG_WARN("pack: %s is damaged or from a newer tool", dir);
@@ -415,7 +398,7 @@ void pack_free(pack_t *pack)
     }
     for (uint16_t i = 0; i < pack->anim_count; i++) {
         pack_anim_t *a = &pack->anims[i];
-        hal_bulk_free(a->pixels);
+        frames_free(&a->data, NULL, 0);
         free(a->frames);
         free(a->picks);
         free(a->events);
@@ -423,12 +406,14 @@ void pack_free(pack_t *pack)
     free(pack->anims);
     free(pack->aliases);
     free(pack->transitions);
+    free(pack->reactions);
+    hal_bulk_free(pack->decode_tmp);
     free(pack);
 }
 
-const pack_anim_t *pack_resolve(const pack_t *pack, const char *state)
+pack_anim_t *pack_resolve(const pack_t *pack, const char *state)
 {
-    const pack_anim_t *a = find(pack, state);
+    pack_anim_t *a = find(pack, state);
     if (a) {
         return a;
     }
@@ -440,9 +425,9 @@ const pack_anim_t *pack_resolve(const pack_t *pack, const char *state)
     return pack->idle;
 }
 
-const pack_anim_t *pack_transition(const pack_t *pack, const char *from, const char *playing, const char *to)
+pack_anim_t *pack_transition(const pack_t *pack, const char *from, const char *playing, const char *to)
 {
-    const pack_anim_t *best = NULL;
+    pack_anim_t *best = NULL;
     int best_rank = 0;
     for (uint16_t i = 0; i < pack->transition_count; i++) {
         const pack_transition_t *t = &pack->transitions[i];
@@ -457,4 +442,69 @@ const pack_anim_t *pack_transition(const pack_t *pack, const char *from, const c
         }
     }
     return best;
+}
+
+bool pack_reaction(const pack_t *pack, const char *input, const char **state)
+{
+    for (uint16_t i = 0; i < pack->reaction_count; i++) {
+        if (strcmp(pack->reactions[i].input, input) == 0) {
+            *state = pack->reactions[i].state[0] ? pack->reactions[i].state : NULL;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool pack_acquire(pack_t *pack, pack_anim_t *anim)
+{
+    anim->last_used = lv_tick_get();
+    if (!anim->loaded) {
+        evict(pack, pack->compressed ? anim->stored_bytes : anim->ram_bytes);
+        if (!anim_load(pack, anim)) {
+            return false;
+        }
+        if (pack->used > pack->budget) {
+            LV_LOG_WARN("pack %s: %u KB in RAM, over the %u KB budget", pack->id, (unsigned)(pack->used / 1024),
+                        (unsigned)(pack->budget / 1024));
+        }
+    }
+    anim->pins++;
+    return true;
+}
+
+void pack_release(pack_t *pack, pack_anim_t *anim)
+{
+    LV_UNUSED(pack);
+    if (anim && anim->pins) {
+        anim->pins--;
+        anim->last_used = lv_tick_get();
+    }
+}
+
+const lv_image_dsc_t *pack_frame_image(const pack_t *pack, const pack_anim_t *anim, uint16_t i, uint8_t *scratch,
+                                       lv_image_dsc_t *out)
+{
+    const pack_frame_t *f = &anim->frames[i];
+    if (!anim->loaded || !f->img.header.w) {
+        return NULL;
+    }
+    if (!anim->data.compressed && !pack->upscale) {
+        return &f->img;
+    }
+    if (!scratch) {
+        return NULL;
+    }
+    lv_image_dsc_t decoded = f->img;
+    if (anim->data.compressed) {
+        decoded.data = pack->upscale ? pack->decode_tmp : scratch;
+        if (!frames_decode(&anim->data, anim->frames, i, (uint8_t *)decoded.data)) {
+            return NULL;
+        }
+    }
+    if (pack->upscale) {
+        frames_upscale(&decoded, pack->scale, scratch, out);
+    } else {
+        *out = decoded;
+    }
+    return out;
 }

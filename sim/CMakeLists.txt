@@ -31,5 +31,8 @@ target_include_directories(cjson PUBLIC ${cjson_SOURCE_DIR})
 
 add_subdirectory(../core core)
 
-add_executable(pocketpal_sim src/main.c src/hal_sim.c src/png_write.c)
+add_executable(pocketpal_sim src/main.c src/controls.c src/hal_sim.c src/png_write.c src/script.c)
 target_link_libraries(pocketpal_sim PRIVATE pocketpal_core lvgl SDL2::SDL2)
+
+add_executable(pocketpal_tests tests/test_core.c src/hal_sim.c)
+target_link_libraries(pocketpal_tests PRIVATE pocketpal_core)

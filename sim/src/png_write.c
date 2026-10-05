@@ -77,7 +77,7 @@ static uint8_t *zlib_store(const uint8_t *raw, size_t raw_len, size_t *out_len)
     return z;
 }
 
-bool png_write_round(const char *path, const uint8_t *bgr, uint32_t w, uint32_t h, uint32_t stride)
+bool png_write(const char *path, const uint8_t *bgr, uint32_t w, uint32_t h, uint32_t stride, bool round)
 {
     static bool crc_ready;
     if (!crc_ready) {
@@ -98,7 +98,7 @@ bool png_write_round(const char *path, const uint8_t *bgr, uint32_t w, uint32_t 
         for (uint32_t x = 0; x < w; x++, src += 3, dst += 3) {
             const float dx = x + 0.5f - w / 2.0f;
             const float dy = y + 0.5f - h / 2.0f;
-            const bool inside = dx * dx + dy * dy <= r * r;
+            const bool inside = !round || dx * dx + dy * dy <= r * r;
             dst[0] = inside ? src[2] : 0;
             dst[1] = inside ? src[1] : 0;
             dst[2] = inside ? src[0] : 0;

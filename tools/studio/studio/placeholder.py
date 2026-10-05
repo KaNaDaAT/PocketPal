@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import random
 import shutil
 from dataclasses import dataclass
 from pathlib import Path
@@ -151,8 +152,119 @@ def generate(out_root: Path, style: str) -> Path:
         meta["scale"] = 3
     meta["animations"] = SETTINGS
     meta["transitions"] = TRANSITIONS
+    meta["reactions"] = {"button": "happy", "swipe_up": "startled"}
     (root / "pack.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
     return root
+
+
+SKY_TOP, SKY_BOTTOM = (90, 160, 230), (190, 225, 245)
+NIGHT_TOP, NIGHT_BOTTOM = (8, 12, 36), (30, 40, 80)
+HILL = (86, 150, 98)
+GRASS, DIRT, PEBBLE = (104, 178, 92), (120, 86, 60), (150, 112, 84)
+PETAL, STEM = (250, 220, 120), (70, 130, 70)
+
+
+def generate_scene(out_root: Path, style: str) -> Path:
+    """Writes the `pixel` or `smooth` meadow scene and returns its folder."""
+    smooth = style == "smooth"
+    scale = 1 if smooth else 3
+    c = math.ceil(466 / scale)
+    root = Path(out_root) / ("meadow" if smooth else "meadow_pixel")
+    _clear(root)
+    root.mkdir(parents=True)
+
+    def save(name: str, size: tuple[int, int], paint: Callable[[ImageDraw.ImageDraw, int, int], None]) -> None:
+        _render(size, smooth, paint).save(root / f"{name}.png")
+
+    save("sky", (c, c), lambda d, w, h: _gradient(d, w, h, SKY_TOP, SKY_BOTTOM))
+    save("sky_night", (c, c), _night_sky)
+    save("clouds", (round(c * 1.4), round(c * 0.25)), _clouds)
+    save("hills", (c, round(c * 0.3)), _hills)
+    save("ground", (round(c * 0.25), round(c * 0.2)), _ground)
+    flowers = root / "flowers"
+    flowers.mkdir()
+    for i in range(4):
+        sway = (-1, 0, 1, 0)[i]
+        _render((round(c * 0.25), round(c * 0.07)), smooth,
+                lambda d, w, h, sway=sway: _flowers(d, w, h, sway)).save(flowers / f"{i + 1:04d}.png")
+
+    ground_top = round(c * 0.8)
+    meta = {
+        "format": 1,
+        "type": "scene",
+        "name": "Meadow" if smooth else "Meadow (pixel)",
+        "author": AUTHOR,
+        "use": ["home", "runner"],
+        "ground_y": ground_top + round(c * 0.02),
+        "layers": [
+            {"image": "sky", "scroll": 0},
+            {"image": "clouds", "scroll": 0.1, "drift": round(c * 0.015, 1), "y": round(c * 0.08)},
+            {"image": "hills", "scroll": 0.4, "y": ground_top - round(c * 0.3) + round(c * 0.02)},
+            {"image": "ground", "scroll": 1, "repeat": True, "y": ground_top},
+            {"image": "flowers", "scroll": 1, "repeat": True, "y": ground_top - round(c * 0.06), "fps": 3},
+        ],
+        "night": {"sky": "sky_night"},
+    }
+    if not smooth:
+        meta["scale"] = scale
+    (root / "pack.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
+    return root
+
+
+def _render(size: tuple[int, int], smooth: bool, paint: Callable[[ImageDraw.ImageDraw, int, int], None]) -> Image.Image:
+    k = SUPERSAMPLE if smooth else 1
+    w, h = size[0] * k, size[1] * k
+    im = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    paint(ImageDraw.Draw(im), w, h)
+    if smooth:
+        im = im.convert("RGBa").resize(size, Image.Resampling.LANCZOS).convert("RGBA")
+    return im
+
+
+def _gradient(d: ImageDraw.ImageDraw, w: int, h: int, top: tuple, bottom: tuple) -> None:
+    for y in range(h):
+        t = y / max(1, h - 1)
+        d.line((0, y, w, y), fill=tuple(round(a + (b - a) * t) for a, b in zip(top, bottom)))
+
+
+def _night_sky(d: ImageDraw.ImageDraw, w: int, h: int) -> None:
+    _gradient(d, w, h, NIGHT_TOP, NIGHT_BOTTOM)
+    rng = random.Random(7)
+    r = max(1, w // 300)
+    for _ in range(60):
+        x, y = rng.uniform(0, w), rng.uniform(0, h * 0.7)
+        d.ellipse((x - r, y - r, x + r, y + r), fill=WHITE)
+
+
+def _clouds(d: ImageDraw.ImageDraw, w: int, h: int) -> None:
+    for cx in (0.15, 0.5, 0.82):
+        x = cx * w
+        for dx, dy, r in ((-0.06, 0.15, 0.32), (0.0, -0.05, 0.42), (0.06, 0.12, 0.34)):
+            px, py, pr = x + dx * w, h * (0.55 + dy), h * r
+            d.ellipse((px - pr * 1.6, py - pr, px + pr * 1.6, py + pr), fill=(255, 255, 255, 230))
+
+
+def _hills(d: ImageDraw.ImageDraw, w: int, h: int) -> None:
+    points = [(x, h * (0.45 + 0.3 * math.sin(2 * math.pi * x / w * 1.5 + 0.8))) for x in range(0, w + 1, max(1, w // 64))]
+    d.polygon([(0, h)] + points + [(w, h)], fill=HILL)
+
+
+def _ground(d: ImageDraw.ImageDraw, w: int, h: int) -> None:
+    d.rectangle((0, 0, w, h * 0.25), fill=GRASS)
+    d.rectangle((0, h * 0.25, w, h), fill=DIRT)
+    r = max(1, w // 40)
+    for fx, fy in ((0.2, 0.5), (0.65, 0.7), (0.4, 0.85)):
+        d.ellipse((fx * w - r, fy * h - r, fx * w + r, fy * h + r), fill=PEBBLE)
+
+
+def _flowers(d: ImageDraw.ImageDraw, w: int, h: int, sway: int) -> None:
+    lw = max(1, w // 60)
+    for fx in (0.2, 0.55, 0.85):
+        x = fx * w
+        top = x + sway * lw
+        d.line((x, h, top, h * 0.35), fill=STEM, width=lw)
+        r = h * 0.18
+        d.ellipse((top - r, h * 0.35 - r, top + r, h * 0.35 + r), fill=PETAL)
 
 
 def _clear(root: Path) -> None:

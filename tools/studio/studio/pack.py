@@ -39,10 +39,15 @@ class SourcePack:
     meta: dict
     animations: dict[str, Animation]
     warnings: list[str] = field(default_factory=list)
+    images: dict[str, Animation] = field(default_factory=dict)
 
     @property
     def id(self) -> str:
         return self.meta.get("id", self.root.name)
+
+    @property
+    def type(self) -> str:
+        return self.meta["type"]
 
     def resolve(self, name: str) -> str | None:
         """Name of the animation with frames that plays for `name`, or None if there is none."""
@@ -64,21 +69,34 @@ def load(root: Path) -> SourcePack:
     if isinstance(fmt, int) and fmt > FORMAT:
         raise PackError([f"pack.json: format {fmt} is newer than this tool knows ({FORMAT})"])
 
-    problems = _schema_problems(meta)
+    problems = _type_problems(meta) or _schema_problems(meta)
     if problems:
         raise PackError(problems)
-    if meta["type"] != "character":
-        raise PackError(["scene packs are not supported yet"])
     if "id" not in meta and not NAME_RE.fullmatch(root.name):
         raise PackError([f"folder name {root.name!r} is not a valid id, set \"id\" in pack.json"])
 
     pack = SourcePack(root, meta, {})
-    _scan_frames(pack, problems)
-    if not problems:
-        _check(pack, problems)
+    if pack.type == "scene":
+        _scan_images(pack, problems)
+        if not problems:
+            _check_scene(pack, problems)
+    else:
+        _scan_frames(pack, problems)
+        if not problems:
+            _check(pack, problems)
     if problems:
         raise PackError(problems)
     return pack
+
+
+CHARACTER_ONLY = ("animations", "transitions", "reactions", "anchor", "hitbox", "load")
+SCENE_ONLY = ("use", "ground_y", "layers", "night")
+
+
+def _type_problems(meta: dict) -> list[str]:
+    """Fields of the other pack type. The schema forbids them too, but its errors do not name the field."""
+    other = {"character": SCENE_ONLY, "scene": CHARACTER_ONLY}.get(meta.get("type"), ())
+    return [f"{key}: not allowed in a {meta['type']} pack" for key in other if key in meta]
 
 
 def _schema_problems(meta: dict) -> list[str]:
@@ -94,33 +112,93 @@ def _natural_key(path: Path) -> list:
     return [int(t) if t.isdigit() else t for t in re.split(r"(\d+)", path.name.lower())]
 
 
+def _frame_size(where: str, frames: list[Path], problems: list[str]) -> tuple[int, int] | None:
+    """The size all frames share, or None after recording why there is none."""
+    sizes = set()
+    for frame in frames:
+        try:
+            with Image.open(frame) as im:
+                sizes.add(im.size)
+        except OSError as e:
+            problems.append(f"{where}{frame.name}: cannot read ({e})")
+            return None
+    if len(sizes) > 1:
+        listed = ", ".join(f"{w}x{h}" for w, h in sorted(sizes))
+        problems.append(f"{where}: frames differ in size ({listed})")
+        return None
+    return sizes.pop()
+
+
+def _folder_frames(folder: Path, problems: list[str]) -> list[Path]:
+    frames = sorted((p for p in folder.iterdir() if p.suffix.lower() == ".png"), key=_natural_key)
+    if not frames:
+        problems.append(f"{folder.name}/: no PNG frames")
+    return frames
+
+
+def _valid_name(name: str, where: str, problems: list[str]) -> bool:
+    if name == "any" or not NAME_RE.fullmatch(name):
+        problems.append(f"{where}: names use lowercase letters, digits and underscores, and cannot be 'any'")
+        return False
+    return True
+
+
 def _scan_frames(pack: SourcePack, problems: list[str]) -> None:
     settings = pack.meta.get("animations", {})
     for folder in sorted(p for p in pack.root.iterdir() if p.is_dir() and not p.name.startswith(".")):
         name = folder.name
-        if name == "any" or not NAME_RE.fullmatch(name):
-            problems.append(f"{name}/: folder names use lowercase letters, digits and underscores, and cannot be 'any'")
+        if not _valid_name(name, f"{name}/", problems):
             continue
-        frames = sorted((p for p in folder.iterdir() if p.suffix.lower() == ".png"), key=_natural_key)
-        if not frames:
-            problems.append(f"{name}/: no PNG frames")
-            continue
-        sizes = set()
-        for frame in frames:
-            try:
-                with Image.open(frame) as im:
-                    sizes.add(im.size)
-            except OSError as e:
-                problems.append(f"{name}/{frame.name}: cannot read ({e})")
-        if len(sizes) > 1:
-            listed = ", ".join(f"{w}x{h}" for w, h in sorted(sizes))
-            problems.append(f"{name}/: frames differ in size ({listed})")
-            continue
-        if sizes:
-            pack.animations[name] = Animation(name, frames, sizes.pop(), settings.get(name, {}))
+        frames = _folder_frames(folder, problems)
+        size = _frame_size(f"{name}/", frames, problems) if frames else None
+        if size:
+            pack.animations[name] = Animation(name, frames, size, settings.get(name, {}))
     for name, entry in settings.items():
         if name not in pack.animations:
             pack.animations[name] = Animation(name, [], None, entry)
+
+
+def _scan_images(pack: SourcePack, problems: list[str]) -> None:
+    """Scene images: <name>.png, or a <name>/ folder of frames for an animated layer."""
+    for path in sorted(p for p in pack.root.iterdir() if not p.name.startswith(".")):
+        if path.is_dir():
+            name, frames = path.name, _folder_frames(path, problems)
+        elif path.suffix.lower() == ".png":
+            name, frames = path.stem, [path]
+        else:
+            continue
+        if not _valid_name(name, path.name, problems) or not frames:
+            continue
+        if name in pack.images:
+            problems.append(f"{name}: both {name}.png and {name}/ exist")
+            continue
+        size = _frame_size(path.name, frames, problems)
+        if size:
+            pack.images[name] = Animation(name, frames, size, {})
+
+
+def _check_scene(pack: SourcePack, problems: list[str]) -> None:
+    images = pack.images
+    used = set()
+    for i, layer in enumerate(pack.meta["layers"]):
+        name = layer["image"]
+        used.add(name)
+        if name not in images:
+            problems.append(f"layers[{i}]: image {name!r} does not exist")
+        elif len(images[name].frames) == 1 and ("fps" in layer or "loop" in layer):
+            pack.warnings.append(f"layers[{i}]: {name} has one frame, so fps and loop are ignored")
+    for day, night in pack.meta.get("night", {}).items():
+        used.add(night)
+        if day not in {layer["image"] for layer in pack.meta["layers"]}:
+            problems.append(f"night.{day}: no layer uses {day!r}")
+        elif night not in images:
+            problems.append(f"night.{day}: image {night!r} does not exist")
+        elif day in images and images[day].size != images[night].size:
+            problems.append(f"night.{day}: {night!r} must be the same size as {day!r}")
+        elif day in images and len(images[day].frames) != len(images[night].frames):
+            problems.append(f"night.{day}: {night!r} must have as many frames as {day!r}")
+    for name in sorted(set(images) - used):
+        pack.warnings.append(f"{name}: image is not used by any layer")
 
 
 def _resolve(animations: dict[str, Animation], name: str, seen: tuple[str, ...]) -> str | None:
@@ -180,6 +258,10 @@ def _check(pack: SourcePack, problems: list[str]) -> None:
             for pick in random["pick"]:
                 if pack.resolve(pick) is None:
                     problems.append(f"{name}: random pick {pick!r} does not exist")
+
+    for name, target in pack.meta.get("reactions", {}).items():
+        if target is not None and pack.resolve(target) is None:
+            problems.append(f"reactions.{name}: {target!r} does not exist")
 
     states = set(anims) | set(slots.ALL)
     for i, t in enumerate(pack.meta.get("transitions", [])):

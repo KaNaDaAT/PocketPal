@@ -10,8 +10,8 @@ import lz4.block
 from PIL import Image
 
 from studio import compile as compiler
-from studio import placeholder
-from studio.pack import PackError, load
+from studio import placeholder, slots
+from studio.pack import SCHEMA_PATH, PackError, load
 
 
 def write_pack(root: Path, meta: dict, frames: dict[str, list[Image.Image]]) -> Path:
@@ -128,6 +128,62 @@ class StudioTest(unittest.TestCase):
 
     def test_newer_format(self):
         self.assertIn("newer", self.problems({"format": 2}, {"idle": [dot()]}))
+
+    def test_reactions(self):
+        meta = {"reactions": {"tap": "wave", "shake": None}}
+        root = write_pack(self.dir / "p", meta, {"idle": [dot()], "wave": [dot()]})
+        report = compiler.build(load(root), self.dir / "out")
+        manifest = json.loads((report.out_dir / "manifest.json").read_text())
+        self.assertEqual(manifest["reactions"], {"tap": "wave", "shake": None})
+        self.assertEqual(manifest["animations"]["wave"]["groups"], ["home"])
+        self.assertFalse([w for w in report.warnings if "never played" in w])
+
+    def test_reaction_targets_must_exist(self):
+        self.assertIn("reactions.tap", self.problems({"reactions": {"tap": "nope"}}, {"idle": [dot()]}))
+
+    def test_schema_inputs_match_slots(self):
+        schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
+        self.assertEqual(tuple(schema["properties"]["reactions"]["propertyNames"]["enum"]), slots.INPUTS)
+
+    def write_scene(self, meta: dict, images: dict[str, Image.Image]) -> Path:
+        root = self.dir / "s"
+        root.mkdir()
+        base = {"format": 1, "type": "scene", "name": "Scene"}
+        (root / "pack.json").write_text(json.dumps({**base, **meta}), encoding="utf-8")
+        for name, im in images.items():
+            im.save(root / f"{name}.png")
+        return root
+
+    def test_scene_builds(self):
+        meta = {"ground_y": 300, "layers": [{"image": "sky"}, {"image": "ground", "repeat": True, "y": 380}],
+                "night": {"sky": "dark"}}
+        sky = Image.new("RGBA", (466, 466), (0, 0, 255, 255))
+        root = self.write_scene(meta, {"sky": sky, "dark": sky, "ground": dot(size=(32, 16))})
+        report = compiler.build(load(root), self.dir / "out")
+        manifest = json.loads((report.out_dir / "manifest.json").read_text())
+        self.assertEqual(manifest["type"], "scene")
+        self.assertEqual(manifest["layers"][0]["night"], "dark")
+        self.assertEqual(manifest["images"]["sky"]["size"], [466, 466])
+        self.assertTrue((report.out_dir / "img" / "dark.bin").is_file())
+
+    def test_scene_problems(self):
+        meta = {"layers": [{"image": "sky"}, {"image": "gone"}], "night": {"sky": "dark"}}
+        with self.assertRaises(PackError) as ctx:
+            load(self.write_scene(meta, {"sky": dot(size=(4, 4), at=(0, 0)), "dark": dot(size=(5, 4), at=(0, 0))}))
+        problems = "\n".join(ctx.exception.problems)
+        self.assertIn("'gone' does not exist", problems)
+        self.assertIn("same size", problems)
+
+    def test_scene_rejects_character_fields(self):
+        meta = {"layers": [{"image": "sky"}], "animations": {}}
+        with self.assertRaises(PackError) as ctx:
+            load(self.write_scene(meta, {"sky": dot()}))
+        self.assertIn("animations: not allowed in a scene pack", "\n".join(ctx.exception.problems))
+
+    def test_placeholder_scenes_build(self):
+        for style in ("pixel", "smooth"):
+            report = compiler.build(load(placeholder.generate_scene(self.dir / "src", style)), self.dir / "out")
+            self.assertEqual(report.warnings, [], style)
 
     def test_placeholders_build(self):
         for style in ("pixel", "smooth"):

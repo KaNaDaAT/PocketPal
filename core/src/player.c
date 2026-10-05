@@ -4,20 +4,24 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "frames.h"
+#include "pocketpal/hal.h"
+
 #define TICK_MS 5
 #define MAX_LAG_MS 1000
+#define PINS 4
 
 struct player {
-    const pack_t *pack;
+    pack_t *pack;
     lv_obj_t *img;
     lv_timer_t *timer;
     int32_t x;
     int32_t y;
     char state[PACK_NAME_MAX];
     char pending[PACK_NAME_MAX];
-    const pack_anim_t *anim;
-    const pack_anim_t *after;
-    const pack_anim_t *resume;
+    pack_anim_t *anim;
+    pack_anim_t *after;
+    pack_anim_t *resume;
     uint16_t frame;
     uint32_t frame_start;
     uint32_t random_start;
@@ -26,18 +30,67 @@ struct player {
     player_done_cb_t on_done;
     player_event_cb_t on_event;
     void *user;
+
+    pack_anim_t *pinned[PINS];
+    int pinned_count;
+    /* Compressed or pixel art packs prepare each frame in one of two buffers, so the one on screen
+     * stays intact. */
+    uint8_t *scratch[2];
+    lv_image_dsc_t decoded[2];
+    int next_scratch;
 };
+
+static bool has(pack_anim_t *const *set, int n, const pack_anim_t *a)
+{
+    for (int i = 0; i < n; i++) {
+        if (set[i] == a) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/** Keeps the animations that may play next in RAM: the current one, what follows it, and what it returns to. */
+static void pins_update(player_t *p)
+{
+    pack_anim_t *const candidates[PINS] = {p->anim, p->after, p->resume, p->anim ? p->anim->next : NULL};
+    pack_anim_t *want[PINS];
+    int n = 0;
+    for (int i = 0; i < PINS; i++) {
+        if (candidates[i] && !has(want, n, candidates[i])) {
+            want[n++] = candidates[i];
+        }
+    }
+    for (int i = 0; i < p->pinned_count; i++) {
+        if (!has(want, n, p->pinned[i])) {
+            pack_release(p->pack, p->pinned[i]);
+        }
+    }
+    int kept = 0;
+    for (int i = 0; i < n; i++) {
+        if (has(p->pinned, p->pinned_count, want[i]) || pack_acquire(p->pack, want[i])) {
+            want[kept++] = want[i];
+        }
+    }
+    memcpy(p->pinned, want, kept * sizeof want[0]);
+    p->pinned_count = kept;
+}
 
 static void show(player_t *p)
 {
     const pack_frame_t *f = &p->anim->frames[p->frame];
-    if (!f->img.header.w) {
+    uint8_t *scratch = p->scratch[p->next_scratch];
+    const lv_image_dsc_t *img = pack_frame_image(p->pack, p->anim, p->frame, scratch, &p->decoded[p->next_scratch]);
+    if (!img) {
         lv_obj_set_hidden(p->img, true);
         return;
     }
+    if (img->data == scratch) {
+        p->next_scratch ^= 1;
+    }
     const int32_t s = p->pack->scale;
     lv_obj_set_hidden(p->img, false);
-    lv_image_set_src(p->img, &f->img);
+    frames_image_show(p->img, img, p->pack->upscale ? 1 : s);
     lv_obj_set_pos(p->img, p->x + (f->x - p->anim->anchor_x) * s, p->y + (f->y - p->anim->anchor_y) * s);
 }
 
@@ -56,22 +109,28 @@ static bool fire_events(player_t *p)
     return true;
 }
 
-static void start(player_t *p, const pack_anim_t *anim)
+static void start(player_t *p, pack_anim_t *anim)
 {
     p->anim = anim;
+    pins_update(p);
+    if (!p->anim->loaded) {
+        p->anim = p->pack->idle;
+        p->after = NULL;
+        pins_update(p);
+    }
     p->frame = 0;
     p->frame_start = lv_tick_get();
     p->held = false;
     p->random_delay = 0;
-    if (anim->loop && anim->pick_count) {
+    if (p->anim->loop && p->anim->pick_count) {
         p->random_start = p->frame_start;
-        p->random_delay = lv_rand(anim->random_min_ms, anim->random_max_ms);
+        p->random_delay = lv_rand(p->anim->random_min_ms, p->anim->random_max_ms);
     }
     show(p);
     fire_events(p);
 }
 
-static const pack_anim_t *random_pick(const pack_anim_t *a)
+static pack_anim_t *random_pick(const pack_anim_t *a)
 {
     uint32_t total = 0;
     for (uint16_t i = 0; i < a->pick_count; i++) {
@@ -90,7 +149,7 @@ static const pack_anim_t *random_pick(const pack_anim_t *a)
 /** The last frame of the current animation ran out. */
 static void cycle_end(player_t *p)
 {
-    const pack_anim_t *anim = p->anim;
+    pack_anim_t *anim = p->anim;
     if (p->pending[0]) {
         char state[PACK_NAME_MAX];
         memcpy(state, p->pending, sizeof state);
@@ -111,7 +170,7 @@ static void cycle_end(player_t *p)
         return;
     }
 
-    const pack_anim_t *next = anim->next;
+    pack_anim_t *next = anim->next;
     if (p->after) {
         next = p->after;
         p->after = NULL;
@@ -156,18 +215,18 @@ static void tick(lv_timer_t *timer)
     }
 }
 
-player_t *player_create(lv_obj_t *parent, const pack_t *pack)
+player_t *player_create(lv_obj_t *parent, pack_t *pack)
 {
     player_t *p = calloc(1, sizeof *p);
     if (!p) {
         return NULL;
     }
     p->pack = pack;
-    p->img = lv_image_create(parent);
-    lv_obj_set_clickable(p->img, false);
-    lv_image_set_pivot(p->img, 0, 0);
-    lv_image_set_scale(p->img, LV_SCALE_NONE * pack->scale);
-    lv_image_set_antialias(p->img, !pack->nearest);
+    if (pack->scratch_bytes) {
+        p->scratch[0] = hal_bulk_alloc(pack->scratch_bytes);
+        p->scratch[1] = hal_bulk_alloc(pack->scratch_bytes);
+    }
+    p->img = frames_image_create(parent, pack->upscale ? 1 : pack->scale, pack->nearest);
     snprintf(p->state, sizeof p->state, "idle");
     p->timer = lv_timer_create(tick, TICK_MS, p);
     start(p, pack->idle);
@@ -179,8 +238,13 @@ void player_delete(player_t *p)
     if (!p) {
         return;
     }
+    for (int i = 0; i < p->pinned_count; i++) {
+        pack_release(p->pack, p->pinned[i]);
+    }
     lv_timer_delete(p->timer);
     lv_obj_delete(p->img);
+    hal_bulk_free(p->scratch[0]);
+    hal_bulk_free(p->scratch[1]);
     free(p);
 }
 
@@ -198,11 +262,11 @@ void player_set_state(player_t *p, const char *state)
         return;
     }
     const bool same = strcmp(p->state, state) == 0;
-    const pack_anim_t *target = pack_resolve(p->pack, state);
+    pack_anim_t *target = pack_resolve(p->pack, state);
     if (same && !p->held && target->loop) {
         return;
     }
-    const pack_anim_t *via = same ? NULL : pack_transition(p->pack, p->state, p->anim->name, state);
+    pack_anim_t *via = same ? NULL : pack_transition(p->pack, p->state, p->anim->name, state);
     snprintf(p->state, sizeof p->state, "%s", state);
     p->pending[0] = 0;
     p->resume = NULL;
