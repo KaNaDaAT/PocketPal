@@ -5,7 +5,7 @@
 #include "lvgl.h"
 
 #define LIST_W 300
-#define LIST_H 290
+#define LIST_H 310 /* five items stand still, more become a wheel */
 #define ITEM_W 260
 #define ITEM_H 52
 #define GAP 10
@@ -15,6 +15,7 @@
 
 static lv_obj_t *menu;
 static menu_pick_cb_t pick_cb;
+static void (*open_hook)(bool open);
 
 static void picked(int index)
 {
@@ -78,6 +79,9 @@ static lv_obj_t *item_create(lv_obj_t *list, const menu_item_t *item, int index)
 void menu_list_open(const char *title, const menu_item_t *items, int count, menu_pick_cb_t on_pick)
 {
     menu_close();
+    if (open_hook) {
+        open_hook(true);
+    }
     pick_cb = on_pick;
     menu = lv_obj_create(lv_layer_top());
     lv_obj_remove_style_all(menu);
@@ -134,7 +138,15 @@ void menu_close(void)
     if (menu) {
         lv_obj_delete_async(menu);
         menu = NULL;
+        if (open_hook) {
+            open_hook(false);
+        }
     }
+}
+
+void menu_set_hook(void (*hook)(bool open))
+{
+    open_hook = hook;
 }
 
 bool menu_is_open(void)

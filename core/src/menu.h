@@ -18,3 +18,6 @@ typedef void (*menu_pick_cb_t)(int index);
 void menu_list_open(const char *title, const menu_item_t *items, int count, menu_pick_cb_t on_pick);
 void menu_close(void);
 bool menu_is_open(void);
+
+/** Called with true when a menu opens and false when it closes. */
+void menu_set_hook(void (*hook)(bool open));

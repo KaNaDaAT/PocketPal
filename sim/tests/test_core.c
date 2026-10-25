@@ -95,6 +95,20 @@ static void test_pet_long_gap(void)
     CHECK(pet.mood >= 0.0f && pet.energy >= 0.0f);
 }
 
+static void test_pet_play(void)
+{
+    pet_t pet;
+    pet_init(&pet);
+    CHECK(pet_can_play(&pet));
+    pet_play(&pet, 90);
+    NEAR(pet.mood, 82.0f);
+    NEAR(pet.energy, 68.0f);
+    pet_play(&pet, 30 * 60);
+    NEAR(pet.mood, 97.0f);
+    NEAR(pet.energy, 0.0f);
+    CHECK(!pet_can_play(&pet));
+}
+
 static void test_upscale(void)
 {
     /* 2x1 RGB565A8: colors 0x1111 and 0x2222, then alphas 10 and 20 */
@@ -107,9 +121,9 @@ static void test_upscale(void)
     src.header.stride = 4;
     src.header.cf = LV_COLOR_FORMAT_RGB565A8;
 
-    uint16_t dst[18];
+    uint16_t dst[27]; /* 6x3 colors (36 bytes) and 6x3 alphas (18 bytes) */
     lv_image_dsc_t out;
-    frames_upscale(&src, 3, (uint8_t *)dst, &out);
+    frames_upscale(&src, 3, false, (uint8_t *)dst, &out);
     CHECK(out.header.w == 6 && out.header.h == 3 && out.header.stride == 12 && out.data_size == 54);
     for (int y = 0; y < 3; y++) {
         CHECK(dst[y * 6 + 2] == 0x1111 && dst[y * 6 + 3] == 0x2222);
@@ -117,6 +131,11 @@ static void test_upscale(void)
     const uint8_t *alpha = (const uint8_t *)dst + 36;
     CHECK(alpha[0] == 10 && alpha[2] == 10 && alpha[3] == 20 && alpha[17] == 20);
     CHECK(FRAMES_ALIGN(5) == 8 && FRAMES_ALIGN(8) == 8);
+
+    uint16_t mirrored[3];
+    frames_upscale(&src, 1, true, (uint8_t *)mirrored, &out);
+    CHECK(mirrored[0] == 0x2222 && mirrored[1] == 0x1111);
+    CHECK(((uint8_t *)mirrored)[4] == 20 && ((uint8_t *)mirrored)[5] == 10);
 }
 
 int main(void)
@@ -126,6 +145,7 @@ int main(void)
     test_pet_day();
     test_pet_night();
     test_pet_long_gap();
+    test_pet_play();
     if (failures) {
         fprintf(stderr, "%d check(s) failed\n", failures);
         return 1;

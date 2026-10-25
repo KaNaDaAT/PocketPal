@@ -15,6 +15,7 @@
 #define SWIPE_MOVES 6
 #define SWIPE_PX 30
 #define SWIPE_MS 8
+#define SCRIPT_MOUSE 77 /* marks scripted mouse events */
 
 typedef enum { STEP_DOWN, STEP_MOVE, STEP_UP, STEP_KEY } step_kind_t;
 
@@ -31,6 +32,20 @@ static step_t steps[STEPS_MAX];
 static int step_count;
 static int next_step;
 static bool adding_to_board;
+static bool filter_set;
+
+/** Drops mouse events the script did not send, so a real cursor over the window cannot interfere. */
+static int mouse_filter(void *user, SDL_Event *e)
+{
+    (void)user;
+    switch (e->type) {
+    case SDL_MOUSEMOTION: return e->motion.which == SCRIPT_MOUSE;
+    case SDL_MOUSEBUTTONDOWN:
+    case SDL_MOUSEBUTTONUP: return e->button.which == SCRIPT_MOUSE;
+    case SDL_MOUSEWHEEL: return 0;
+    default: return 1;
+    }
+}
 
 /** Inserts a step and keeps the list sorted by time. */
 static bool push(uint32_t at, step_kind_t kind, int x, int y, SDL_Keycode key)
@@ -126,6 +141,10 @@ bool script_add(const char *spec)
 
 void script_run(uint32_t elapsed_ms, uint32_t panel_window, uint32_t board_window)
 {
+    if (step_count && !filter_set) {
+        filter_set = true;
+        SDL_SetEventFilter(mouse_filter, NULL);
+    }
     /* One step per call, so a press and its release never reach LVGL in the same frame after a stall. */
     if (next_step < step_count && steps[next_step].at <= elapsed_ms) {
         const step_t *s = &steps[next_step++];
@@ -137,6 +156,7 @@ void script_run(uint32_t elapsed_ms, uint32_t panel_window, uint32_t board_windo
         case STEP_UP:
             e.type = s->kind == STEP_DOWN ? SDL_MOUSEBUTTONDOWN : SDL_MOUSEBUTTONUP;
             e.button.windowID = window_id;
+            e.button.which = SCRIPT_MOUSE;
             e.button.button = SDL_BUTTON_LEFT;
             e.button.state = s->kind == STEP_DOWN ? SDL_PRESSED : SDL_RELEASED;
             e.button.clicks = 1;
@@ -146,6 +166,7 @@ void script_run(uint32_t elapsed_ms, uint32_t panel_window, uint32_t board_windo
         case STEP_MOVE:
             e.type = SDL_MOUSEMOTION;
             e.motion.windowID = window_id;
+            e.motion.which = SCRIPT_MOUSE;
             e.motion.state = SDL_BUTTON_LMASK;
             e.motion.x = s->x;
             e.motion.y = s->y;

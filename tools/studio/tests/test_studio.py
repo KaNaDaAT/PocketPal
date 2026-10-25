@@ -1,5 +1,6 @@
 """Run from tools/studio: python -m unittest discover tests"""
 
+import io
 import json
 import struct
 import tempfile
@@ -7,11 +8,13 @@ import unittest
 from pathlib import Path
 
 import lz4.block
+from littlefs import LittleFS
 from PIL import Image
 
 from studio import compile as compiler
-from studio import placeholder, slots
+from studio import device, placeholder, slots
 from studio.pack import SCHEMA_PATH, PackError, load
+from studio.ui import create_app
 
 
 def write_pack(root: Path, meta: dict, frames: dict[str, list[Image.Image]]) -> Path:
@@ -198,6 +201,70 @@ class StudioTest(unittest.TestCase):
         write_pack(self.dir / "blob", {}, {"idle": [dot()]})
         with self.assertRaises(FileExistsError):
             placeholder.generate(self.dir, "smooth")
+
+    def test_flash_image_holds_the_packs(self):
+        self.assertEqual(device.partition(), (0x410000, 0xBF0000))
+        compiler.build(load(write_pack(self.dir / "src" / "p", {}, {"idle": [dot()]})), self.dir / "packs")
+        data, used = device.image(self.dir / "packs", 64 * device.BLOCK_SIZE)
+        fs = LittleFS(block_size=device.BLOCK_SIZE, block_count=0, name_max=device.NAME_MAX, mount=False)
+        fs.context.buffer = bytearray(data)
+        fs.mount()
+        self.assertEqual(sorted(fs.listdir("packs/p")), ["anim", "manifest.json"])
+        self.assertGreater(used, 0)
+
+
+class EditorTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+        self.client = create_app().test_client()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def upload(self, root: Path, name: str, count: int, mode: str = "replace"):
+        files = []
+        for i in range(count):
+            buf = io.BytesIO()
+            dot(at=(i, 4)).save(buf, "PNG")
+            files.append((io.BytesIO(buf.getvalue()), f"frame{i + 1}.png"))
+        return self.client.post("/api/frames", data={"path": str(root), "name": name, "mode": mode, "files": files})
+
+    def test_opens_packs_with_problems(self):
+        root = write_pack(self.dir / "p", {"animations": {"idle": {"next": "nope"}}}, {"idle": [dot()]})
+        scan = self.client.post("/api/open", json={"path": str(root)}).get_json()
+        self.assertEqual(scan["animations"][0]["frames"], 1)
+        self.assertTrue(any("nope" in p for p in scan["problems"]))
+
+    def test_new_pack_frames_and_save(self):
+        scan = self.client.post("/api/new-pack", json={"parent": str(self.dir), "id": "cat", "type": "character"}).get_json()
+        root = Path(scan["path"])
+        self.assertEqual(self.upload(root, "idle", 3).status_code, 200)
+        self.assertEqual(sorted(p.name for p in (root / "idle").iterdir()), ["0001.png", "0002.png", "0003.png"])
+        self.upload(root, "idle", 2, "append")
+        self.assertEqual(len(list((root / "idle").iterdir())), 5)
+        scan = self.upload(root, "idle", 1).get_json()
+        self.assertEqual(scan["animations"][0]["frames"], 1)
+        self.assertEqual(len(list((root / ".trash").iterdir())), 1)
+
+        meta = {**scan["meta"], "fps": 6, "reactions": {"tap": "idle"}}
+        scan = self.client.post("/api/save", json={"path": str(root), "meta": meta}).get_json()
+        self.assertEqual(scan["problems"], [])
+        self.assertEqual(list(json.loads((root / "pack.json").read_text())), list(meta))
+
+    def test_frames_are_served_by_name_only(self):
+        root = write_pack(self.dir / "p", {}, {"idle": [dot()]})
+        with self.client.get(f"/api/frame?path={root}&name=idle&i=0") as ok:
+            self.assertEqual(ok.mimetype, "image/png")
+        self.assertEqual(self.client.get(f"/api/frame?path={root}&name=..&i=0").status_code, 404)
+        self.assertEqual(self.client.get(f"/api/frame?path={root}&name=idle&i=5").status_code, 404)
+
+    def test_rejects_files_that_are_not_png(self):
+        root = write_pack(self.dir / "p", {}, {"idle": [dot()]})
+        response = self.client.post("/api/frames", data={
+            "path": str(root), "name": "idle", "files": [(io.BytesIO(b"hello"), "a.png")]})
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(len(list((root / "idle").iterdir())), 1)
 
 
 if __name__ == "__main__":

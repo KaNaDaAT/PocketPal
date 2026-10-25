@@ -89,7 +89,7 @@ def load(root: Path) -> SourcePack:
     return pack
 
 
-CHARACTER_ONLY = ("animations", "transitions", "reactions", "anchor", "hitbox", "load")
+CHARACTER_ONLY = ("animations", "transitions", "reactions", "anchor", "hitbox", "load", "faces")
 SCENE_ONLY = ("use", "ground_y", "layers", "night")
 
 

@@ -6,7 +6,7 @@
 #include "pocketpal/app.h"
 
 #define WIDTH 230
-#define HEIGHT 466
+#define HEIGHT 520
 #define GAP 12
 #define ROW_H 36
 #define HOUR 3600
@@ -22,6 +22,9 @@ typedef enum {
     ACT_PACK_PREV,
     ACT_PACK_NEXT,
     ACT_SCENE,
+    ACT_ZOOM_1,
+    ACT_ZOOM_2,
+    ACT_PLAY,
 } action_t;
 
 static void action_cb(lv_event_t *e)
@@ -37,10 +40,13 @@ static void action_cb(lv_event_t *e)
     case ACT_PACK_PREV: app_debug_step_pack(-1); break;
     case ACT_PACK_NEXT: app_debug_step_pack(1); break;
     case ACT_SCENE: app_next_scene(); break;
+    case ACT_ZOOM_1: app_set_zoom(1); break;
+    case ACT_ZOOM_2: app_set_zoom(2); break;
+    case ACT_PLAY: app_play(); break;
     }
 }
 
-/** BOOT tells a short press from a hold, like the firmware will. */
+/** BOOT tells a short press (the menu) from a hold, like the firmware will. */
 static void boot_cb(lv_event_t *e)
 {
     if (lv_event_get_code(e) == LV_EVENT_SHORT_CLICKED) {
@@ -99,7 +105,7 @@ static void build(lv_obj_t *scr)
 
     heading(scr, "Buttons");
     lv_obj_t *r = row(scr);
-    button(r, "BOOT", boot_cb, LV_EVENT_ALL, NULL);
+    button(r, "BOOT (menu)", boot_cb, LV_EVENT_ALL, NULL);
     action(r, "PWR", ACT_POWER);
     lv_obj_t *hint = lv_label_create(scr);
     lv_label_set_text(hint, "Hold BOOT for a long press");
@@ -119,7 +125,12 @@ static void build(lv_obj_t *scr)
     r = row(scr);
     action(r, LV_SYMBOL_LEFT " Pet", ACT_PACK_PREV);
     action(r, "Pet " LV_SYMBOL_RIGHT, ACT_PACK_NEXT);
-    action(row(scr), "Next scene", ACT_SCENE);
+    r = row(scr);
+    action(r, "Next scene", ACT_SCENE);
+    action(r, "Jump & Run", ACT_PLAY);
+    r = row(scr);
+    action(r, "Zoom 1x", ACT_ZOOM_1);
+    action(r, "Zoom 2x", ACT_ZOOM_2);
 }
 
 lv_display_t *controls_create(lv_display_t *panel)

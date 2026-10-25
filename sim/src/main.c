@@ -24,13 +24,15 @@ static const char USAGE[] =
     "                     [--do MS:ACTION[:ARGS][@board]]... [--snapshot OUT.png [--after MS] [--board]]\n"
     "actions: tap/double/long/stroke[:X,Y], swipe:up|down|left|right, key:C\n"
     "keys: left/right state, i back to the pet logic, up/down pack, c next scene, f one hour later,\n"
-    "      b button, h button hold, s shake, n loud sound, p power button\n"
+    "      b BOOT (menu), h BOOT held, s shake, n loud sound, p power button, 1 and 2 or the wheel zoom,\n"
+    "      j jump and run\n"
     "The Board window has the same buttons. It stays closed with --snapshot unless --board is given,\n"
     "which also saves it as OUT_board.png.\n";
 
 static struct {
     SDL_Keycode keys[KEY_QUEUE];
     int count;
+    uint32_t panel_window;
 } key_queue;
 
 /** The panel is round, so hide the corners the way the hardware does. */
@@ -98,8 +100,13 @@ static int snapshot_save(const char *path, lv_display_t *board)
 static int key_watch(void *user, SDL_Event *e)
 {
     (void)user;
-    if (e->type == SDL_KEYDOWN && !e->key.repeat && key_queue.count < KEY_QUEUE) {
+    if (key_queue.count == KEY_QUEUE) {
+        return 0;
+    }
+    if (e->type == SDL_KEYDOWN && !e->key.repeat) {
         key_queue.keys[key_queue.count++] = e->key.keysym.sym;
+    } else if (e->type == SDL_MOUSEWHEEL && e->wheel.windowID == key_queue.panel_window && e->wheel.y) {
+        key_queue.keys[key_queue.count++] = e->wheel.y > 0 ? SDLK_2 : SDLK_1;
     }
     return 0;
 }
@@ -120,6 +127,9 @@ static void keys_handle(void)
         case SDLK_s: app_input(APP_INPUT_SHAKE); break;
         case SDLK_n: app_input(APP_INPUT_LOUD_SOUND); break;
         case SDLK_p: app_input(APP_INPUT_POWER); break;
+        case SDLK_1: app_set_zoom(1); break;
+        case SDLK_2: app_set_zoom(2); break;
+        case SDLK_j: app_play(); break;
         default: break;
         }
     }
@@ -212,6 +222,7 @@ int main(int argc, char **argv)
     lv_display_t *board = !snapshot_path || show_board ? controls_create(disp) : NULL;
 
     const uint32_t panel_id = SDL_GetWindowID(lv_sdl_window_get_window(disp));
+    key_queue.panel_window = panel_id;
     const uint32_t board_id = board ? SDL_GetWindowID(lv_sdl_window_get_window(board)) : 0;
     const uint32_t start = lv_tick_get();
     for (;;) {

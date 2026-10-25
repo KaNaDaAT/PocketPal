@@ -159,7 +159,7 @@ void frames_free(frames_data_t *data, pack_frame_t *frames, uint16_t count)
     }
 }
 
-void frames_upscale(const lv_image_dsc_t *src, int32_t s, uint8_t *dst, lv_image_dsc_t *out)
+void frames_upscale(const lv_image_dsc_t *src, int32_t s, bool mirror, uint8_t *dst, lv_image_dsc_t *out)
 {
     const uint32_t w = src->header.w, h = src->header.h, dw = w * s, dh = h * s;
     const uint16_t *color = (const uint16_t *)src->data;
@@ -170,9 +170,10 @@ void frames_upscale(const lv_image_dsc_t *src, int32_t s, uint8_t *dst, lv_image
         uint16_t *crow = dcolor + (size_t)y * s * dw;
         uint8_t *arow = dalpha + (size_t)y * s * dw;
         for (uint32_t x = 0; x < w; x++) {
+            const uint32_t sx = mirror ? w - 1 - x : x;
             for (int32_t k = 0; k < s; k++) {
-                crow[x * s + k] = color[y * w + x];
-                arow[x * s + k] = alpha[y * w + x];
+                crow[x * s + k] = color[y * w + sx];
+                arow[x * s + k] = alpha[y * w + sx];
             }
         }
         for (int32_t k = 1; k < s; k++) {

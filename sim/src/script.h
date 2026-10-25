@@ -8,6 +8,7 @@
  * Actions: tap, double, long and stroke take X,Y (default the center), swipe takes
  * up, down, left or right, and key takes one character such as b, or left, right, up or down.
  * A trailing @board sends the input to the Board window, for example 500:tap:60,40@board.
+ * While a script runs, the real mouse is ignored.
  */
 bool script_add(const char *spec);
 

@@ -29,11 +29,12 @@ void frames_free(frames_data_t *data, pack_frame_t *frames, uint16_t count);
 bool frames_decode(const frames_data_t *data, const pack_frame_t *frames, uint16_t i, uint8_t *dst);
 
 /**
- * Nearest neighbor upscale of an RGB565A8 image by `s` into `dst` (w * h * s * s * 3 bytes), with
- * `out` describing the result. Pixel art is scaled this way instead of by LVGL, whose transform
- * computes the scaled area from the last pixel and so drops s - 1 columns and rows at the edges.
+ * Nearest neighbor upscale of an RGB565A8 image by `s` into `dst` (w * h * s * s * 3 bytes),
+ * mirrored left to right with `mirror`, and `out` describing the result. s 1 just copies. Pixel
+ * art is scaled this way instead of by LVGL, whose transform computes the scaled area from the
+ * last pixel and so drops s - 1 columns and rows at the edges.
  */
-void frames_upscale(const lv_image_dsc_t *src, int32_t s, uint8_t *dst, lv_image_dsc_t *out);
+void frames_upscale(const lv_image_dsc_t *src, int32_t s, bool mirror, uint8_t *dst, lv_image_dsc_t *out);
 
 /** Creates an image object for frames drawn at an integer `scale` from their top left corner. */
 lv_obj_t *frames_image_create(lv_obj_t *parent, int32_t scale, bool nearest);

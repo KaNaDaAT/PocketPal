@@ -20,6 +20,7 @@
     "anchor": { "description": "Feet position in source frame pixels. Defaults to bottom center.", "$ref": "#/$defs/point" },
     "hitbox": { "description": "Collision box in source frame pixels. Defaults to the opaque bounds of the first frame.", "$ref": "#/$defs/rect" },
     "load": { "description": "RAM hint.", "enum": ["auto", "all", "on_demand"] },
+    "faces": { "description": "Which way the frames look. The pet is mirrored to walk the other way.", "enum": ["right", "left"] },
     "animations": {
       "type": "object",
       "propertyNames": { "$ref": "#/$defs/name" },
@@ -31,7 +32,7 @@
       "type": "object",
       "propertyNames": {
         "enum": ["tap", "double_tap", "stroke", "swipe_up", "swipe_down", "swipe_left", "swipe_right",
-                 "button", "button_hold", "shake", "loud_sound"]
+                 "button_hold", "shake", "loud_sound"]
       },
       "additionalProperties": { "anyOf": [{ "$ref": "#/$defs/name" }, { "type": "null" }] }
     },
@@ -58,7 +59,8 @@
   "else": {
     "required": ["layers"],
     "properties": {
-      "animations": false, "transitions": false, "reactions": false, "anchor": false, "hitbox": false, "load": false
+      "animations": false, "transitions": false, "reactions": false, "anchor": false, "hitbox": false, "load": false,
+      "faces": false
     }
   },
   "$defs": {

@@ -125,6 +125,7 @@ def _character(pack: SourcePack, tmp: Path, report: Report, nearest: bool) -> di
         _check_size(report, name, size, scale, groups[name])
     return {
         "load": meta.get("load", "auto"),
+        "faces": meta.get("faces", "right"),
         "animations": entries,
         "aliases": _aliases(pack),
         "transitions": [

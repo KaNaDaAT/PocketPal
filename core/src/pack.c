@@ -107,6 +107,10 @@ static bool anim_parse(const pack_t *pack, pack_anim_t *a, const cJSON *e)
     a->stored_bytes = (uint32_t)stored;
     a->loop = cJSON_IsTrue(manifest_field(e, "loop"));
     a->interruptible = !cJSON_IsFalse(manifest_field(e, "interruptible"));
+    const cJSON *group;
+    cJSON_ArrayForEach(group, manifest_field(e, "groups")) {
+        a->runner |= cJSON_IsString(group) && strcmp(group->valuestring, "runner") == 0;
+    }
     a->frames = calloc(a->frame_count, sizeof *a->frames);
     if (!a->frames) {
         return false;
@@ -217,6 +221,8 @@ static bool manifest_parse(pack_t *pack, const cJSON *root)
     snprintf(pack->name, sizeof pack->name, "%s", name->valuestring);
     pack->scale = (uint8_t)scale;
     pack->nearest = strcmp(filter->valuestring, "nearest") == 0;
+    const cJSON *faces = manifest_field(root, "faces");
+    pack->faces_left = cJSON_IsString(faces) && strcmp(faces->valuestring, "left") == 0;
 
     const int count = cJSON_GetArraySize(anims);
     if (count < 1 || count > UINT16_MAX || !(pack->anims = calloc(count, sizeof *pack->anims))) {
@@ -288,9 +294,8 @@ static void mode_pick(pack_t *pack, const pack_options_t *opt, const cJSON *root
         break;
     }
     pack->upscale = pack->scale > 1 && pack->nearest;
-    if (pack->compressed || pack->upscale) {
-        pack->scratch_bytes = pack->max_frame_bytes * (pack->upscale ? pack->scale * pack->scale : 1);
-    }
+    const size_t s = (pack->upscale ? (size_t)pack->scale : 1) * PACK_ZOOM_MAX;
+    pack->scratch_bytes = pack->max_frame_bytes * s * s;
     LV_LOG_USER("pack %s: %s, %s, %u KB decoded, %u KB stored, budget %u KB", pack->id,
                 pack->keep_all ? "all" : "on demand", pack->compressed ? "compressed" : "decoded",
                 (unsigned)(ram / 1024), (unsigned)(stored / 1024), (unsigned)(opt->budget / 1024));
@@ -366,7 +371,7 @@ pack_t *pack_load(const char *dir, const pack_options_t *options)
               manifest_parse(pack, root);
     if (ok) {
         mode_pick(pack, opt, root);
-        if (pack->compressed && pack->upscale) {
+        if (pack->compressed) {
             ok = (pack->decode_tmp = hal_bulk_alloc(pack->max_frame_bytes)) != NULL;
         }
         pack->idle->resident = true;
@@ -481,30 +486,32 @@ void pack_release(pack_t *pack, pack_anim_t *anim)
     }
 }
 
-const lv_image_dsc_t *pack_frame_image(const pack_t *pack, const pack_anim_t *anim, uint16_t i, uint8_t *scratch,
-                                       lv_image_dsc_t *out)
+const lv_image_dsc_t *pack_frame_image(const pack_t *pack, const pack_anim_t *anim, uint16_t i, int32_t zoom,
+                                       bool mirror, uint8_t *scratch, lv_image_dsc_t *out)
 {
     const pack_frame_t *f = &anim->frames[i];
     if (!anim->loaded || !f->img.header.w) {
         return NULL;
     }
-    if (!anim->data.compressed && !pack->upscale) {
+    const int32_t s = (pack->upscale ? pack->scale : 1) * LV_CLAMP(1, zoom, PACK_ZOOM_MAX);
+    const bool transform = s > 1 || mirror;
+    if (!anim->data.compressed && !transform) {
         return &f->img;
     }
     if (!scratch) {
         return NULL;
     }
-    lv_image_dsc_t decoded = f->img;
+    lv_image_dsc_t src = f->img;
     if (anim->data.compressed) {
-        decoded.data = pack->upscale ? pack->decode_tmp : scratch;
-        if (!frames_decode(&anim->data, anim->frames, i, (uint8_t *)decoded.data)) {
+        src.data = transform ? pack->decode_tmp : scratch;
+        if (!frames_decode(&anim->data, anim->frames, i, (uint8_t *)src.data)) {
             return NULL;
         }
     }
-    if (pack->upscale) {
-        frames_upscale(&decoded, pack->scale, scratch, out);
+    if (transform) {
+        frames_upscale(&src, s, mirror, scratch, out);
     } else {
-        *out = decoded;
+        *out = src;
     }
     return out;
 }

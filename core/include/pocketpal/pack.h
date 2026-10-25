@@ -68,6 +68,7 @@ struct pack_anim {
     uint32_t stored_bytes; /**< size in the file, so roughly the compressed size in RAM */
     bool loaded;
     bool resident;         /**< never evicted: idle and its random picks */
+    bool runner;           /**< in the runner group, so the runner pins it while it runs */
     uint8_t pins;          /**< pack_acquire count, never evicted while above 0 */
     uint32_t last_used;
     pack_frames_data_t data;
@@ -108,6 +109,7 @@ typedef struct {
 } pack_options_t;
 
 #define PACK_DEFAULT_BUDGET (4u * 1024 * 1024)
+#define PACK_ZOOM_MAX 2
 
 typedef struct {
     char id[PACK_NAME_MAX];
@@ -115,6 +117,7 @@ typedef struct {
     char dir[PACK_PATH_MAX];
     uint8_t scale;
     bool nearest;
+    bool faces_left;        /**< the frames look left, so walking right needs mirroring */
     uint16_t anim_count;
     pack_anim_t *anims;
     uint16_t alias_count;
@@ -131,8 +134,8 @@ typedef struct {
     size_t budget;
     size_t used;            /**< bytes of frames in RAM right now */
     size_t max_frame_bytes; /**< largest decoded frame */
-    size_t scratch_bytes;   /**< what a pack_frame_image scratch buffer needs, 0 if none is needed */
-    uint8_t *decode_tmp;    /**< compressed pixel art decodes here before upscaling */
+    size_t scratch_bytes;   /**< what a pack_frame_image scratch buffer needs */
+    uint8_t *decode_tmp;    /**< compressed frames decode here before they are scaled or mirrored */
 } pack_t;
 
 typedef struct {
@@ -176,12 +179,13 @@ bool pack_acquire(pack_t *pack, pack_anim_t *anim);
 void pack_release(pack_t *pack, pack_anim_t *anim);
 
 /**
- * The image of frame `i` of an acquired animation, ready to draw at 1x when pack->upscale is set
- * and at pack->scale otherwise. Compressed or upscaled frames are written to `scratch`
- * (pack->scratch_bytes) and described by `out`. NULL for an empty or damaged frame.
+ * The image of frame `i` of an acquired animation, scaled up by `zoom` (nearest neighbor) and mirrored
+ * with `mirror`. With pack->upscale it is also scaled by pack->scale and ready to draw. Otherwise LVGL
+ * still scales it by pack->scale. Frames that are compressed, scaled or mirrored are written to
+ * `scratch` (pack->scratch_bytes) and described by `out`. NULL for an empty or damaged frame.
  */
-const lv_image_dsc_t *pack_frame_image(const pack_t *pack, const pack_anim_t *anim, uint16_t i, uint8_t *scratch,
-                                       lv_image_dsc_t *out);
+const lv_image_dsc_t *pack_frame_image(const pack_t *pack, const pack_anim_t *anim, uint16_t i, int32_t zoom,
+                                       bool mirror, uint8_t *scratch, lv_image_dsc_t *out);
 
 #ifdef __cplusplus
 }

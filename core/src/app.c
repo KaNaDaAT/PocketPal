@@ -1,6 +1,7 @@
 #include "pocketpal/app.h"
 
 #include <dirent.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -13,6 +14,7 @@
 #include "pocketpal/pet.h"
 #include "pocketpal/player.h"
 #include "pocketpal/scene.h"
+#include "runner.h"
 
 #define PACKS_MAX 32
 #define PATH_LEN 256
@@ -28,8 +30,22 @@
 #define STROKE_COOLDOWN_MS 1500
 #define POKE_SPREE 5
 #define POKE_SPREE_MS 4000
+#define WALK_SPEED_PX_S 70.0f
+#define SCAMPER_SPEED_PX_S 170.0f
+#define WANDER_MIN_MS 6000
+#define WANDER_MAX_MS 16000
+#define WANDER_MIN_PX 60
+#define WANDER_GLOOMY_PERCENT 30 /* a hungry or sad pet still wanders now and then */
+#define SCAMPER_PERCENT 30
+#define SCAMPER_MOOD 60.0f
+#define SCAMPER_ENERGY 50.0f
+#define WALK_MS 30
+#define WALK_MARGIN_PX 50.0f
+#define WALK_MIN_PX 8.0f
 #define SAVE_KEY "pet"
-#define SAVE_VERSION 2
+#define SAVE_VERSION 3
+#define RUNNER_KEY "runner"
+#define RUNNER_VERSION 1
 
 typedef struct {
     uint32_t version;
@@ -37,7 +53,13 @@ typedef struct {
     pet_t pet;
     char pack[PACK_NAME_MAX];
     char scene[PACK_NAME_MAX];
+    int32_t zoom;
 } save_t;
+
+typedef struct {
+    uint32_t version;
+    uint32_t best;
+} runner_save_t;
 
 /* Default reactions, and what each input does to the needs no matter which animation a pack
  * plays for it. Keep the inputs in sync with tools/studio/studio/slots.py. */
@@ -53,7 +75,6 @@ static const struct {
     {"swipe_down", NULL, PET_NONE},
     {"swipe_left", NULL, PET_NONE},
     {"swipe_right", NULL, PET_NONE},
-    {"button", NULL, PET_NONE},
     {"button_hold", NULL, PET_NONE},
     {"shake", "dizzy", PET_SHAKE},
     {"loud_sound", "startled", PET_NOISE},
@@ -72,7 +93,7 @@ static const struct {
 /* Keep in sync with tools/studio/studio/slots.py. */
 static const char *const SLOTS[] = {
     "idle", "happy", "sad", "hungry", "tired", "eat", "sleep", "poked", "petted", "dizzy", "startled",
-    "walk", "run", "dash", "jump", "fall", "hurt",
+    "stroll", "scamper", "walk", "run", "dash", "jump", "fall", "hurt",
 };
 
 #define COUNT(a) ((int)(sizeof(a) / sizeof((a)[0])))
@@ -92,13 +113,28 @@ static struct {
     entry_t scenes[PACKS_MAX];
     int scene_count;
     int scene_index;
+    entry_t runner_scenes[PACKS_MAX];
+    int runner_scene_count;
     int slot_index;
     pack_t *pack;
     player_t *player;
     scene_t *scene;
     scene_view_t *scene_view;
+    runner_t *runner;
+    scene_t *runner_scene; /**< loaded for the runner when the home scene is not a runner scene */
+    bool run_over;
+    bool new_best;
+    uint32_t best;
 
     pet_t pet;
+    float pet_x; /**< where the pet stands, in world pixels. At zoom 1 the world is the screen */
+    float target_x;
+    bool walking;
+    float walk_speed;
+    bool facing_left;
+    int32_t zoom;
+    float cam_x;
+    float cam_y;
     int64_t clock_offset;
     int64_t last_tick;
     int64_t last_save;
@@ -120,6 +156,9 @@ static struct {
         int32_t travel;
         bool moved;
         bool stroked;
+        bool on_pet;
+        lv_point_t tap;
+        bool tap_on_pet;
     } touch;
 
     lv_obj_t *backdrop;
@@ -128,6 +167,8 @@ static struct {
     lv_obj_t *status;
     lv_obj_t *blackout;
     lv_timer_t *tap_timer;
+    lv_timer_t *walk_timer;
+    lv_timer_t *wander_timer;
 } app;
 
 static int wrap(int i, int n)
@@ -157,6 +198,7 @@ static void packs_scan(void)
     char dir_path[PATH_LEN];
     app.pack_count = 0;
     app.scene_count = 0;
+    app.runner_scene_count = 0;
     DIR *dir = NULL;
     if (snprintf(dir_path, sizeof dir_path, "%s/packs", app.storage) >= (int)sizeof dir_path ||
         !(dir = opendir(dir_path))) {
@@ -174,13 +216,19 @@ static void packs_scan(void)
         }
         if (strcmp(info.type, "character") == 0 && app.pack_count < PACKS_MAX) {
             entry_set(&app.packs[app.pack_count++], e->d_name, len, info.name);
-        } else if (strcmp(info.type, "scene") == 0 && info.home && app.scene_count < PACKS_MAX) {
-            entry_set(&app.scenes[app.scene_count++], e->d_name, len, info.name);
+        } else if (strcmp(info.type, "scene") == 0) {
+            if (info.home && app.scene_count < PACKS_MAX) {
+                entry_set(&app.scenes[app.scene_count++], e->d_name, len, info.name);
+            }
+            if (info.runner && app.runner_scene_count < PACKS_MAX) {
+                entry_set(&app.runner_scenes[app.runner_scene_count++], e->d_name, len, info.name);
+            }
         }
     }
     closedir(dir);
     qsort(app.packs, app.pack_count, sizeof app.packs[0], entry_cmp);
     qsort(app.scenes, app.scene_count, sizeof app.scenes[0], entry_cmp);
+    qsort(app.runner_scenes, app.runner_scene_count, sizeof app.runner_scenes[0], entry_cmp);
 }
 
 static int find_entry(const entry_t *entries, int count, const char *id)
@@ -199,17 +247,17 @@ static void status_update(void)
         return;
     }
     const pack_t *p = app.pack;
-    lv_label_set_text_fmt(app.status, "%s   %s   %s\nhunger %d   energy %d   mood %d\n%s %s   %d / %d KB",
+    lv_label_set_text_fmt(app.status, "%s   %s   %s\nhunger %d   energy %d   mood %d\n%s %s   %d / %d KB   zoom %d",
                           p ? p->id : "-", app.scene ? scene_id(app.scene) : "no scene",
                           app.player ? player_get_state(app.player) : "-", (int)app.pet.hunger, (int)app.pet.energy,
                           (int)app.pet.mood, p && p->keep_all ? "all" : "on demand",
                           p && p->compressed ? "compressed" : "decoded", p ? (int)(p->used / 1024) : 0,
-                          p ? (int)(p->budget / 1024) : 0);
+                          p ? (int)(p->budget / 1024) : 0, (int)app.zoom);
 }
 
 static void save(void)
 {
-    save_t s = {.version = SAVE_VERSION, .saved_at = now_s(), .pet = app.pet};
+    save_t s = {.version = SAVE_VERSION, .saved_at = now_s(), .pet = app.pet, .zoom = app.zoom};
     if (app.pack) {
         memcpy(s.pack, app.pack->id, sizeof s.pack);
     }
@@ -231,6 +279,7 @@ static void restore(char pack_id[PACK_NAME_MAX], char scene[PACK_NAME_MAX])
         return;
     }
     app.pet = s.pet;
+    app.zoom = LV_CLAMP(1, s.zoom, PACK_ZOOM_MAX);
     const int64_t now = now_s();
     if (now > s.saved_at) {
         pet_advance(&app.pet, now, now - s.saved_at);
@@ -241,16 +290,56 @@ static void restore(char pack_id[PACK_NAME_MAX], char scene[PACK_NAME_MAX])
     scene[PACK_NAME_MAX - 1] = 0;
 }
 
-/** Where the pet's feet go: the scene's ground line, or a bit below the middle. */
-static void player_place(void)
+static int32_t screen_w(void)
 {
-    if (!app.player) {
-        return;
-    }
-    lv_display_t *disp = lv_display_get_default();
+    return lv_display_get_horizontal_resolution(lv_display_get_default());
+}
+
+static int32_t screen_h(void)
+{
+    return lv_display_get_vertical_resolution(lv_display_get_default());
+}
+
+/** The ground line in world pixels: the scene's, or a bit below the middle. */
+static float feet_y(void)
+{
     const int32_t ground = app.scene ? scene_ground_y(app.scene) : -1;
-    player_set_pos(app.player, lv_display_get_horizontal_resolution(disp) / 2,
-                   ground >= 0 ? ground : lv_display_get_vertical_resolution(disp) / 2 + FEET_Y);
+    return (float)(ground >= 0 ? ground : screen_h() / 2 + FEET_Y);
+}
+
+/** Where the pet may walk: the circle's width at the ground line, minus a margin on both sides. */
+static float walk_clamp(float x)
+{
+    const float r = screen_w() / 2.0f;
+    const float dy = feet_y() - screen_h() / 2.0f;
+    const float half = LV_MAX(0.0f, (dy * dy < r * r ? sqrtf(r * r - dy * dy) : 0.0f) - WALK_MARGIN_PX);
+    return LV_CLAMP(r - half, x, r + half);
+}
+
+/** Points the camera at the pet (zoom 2) or the whole world (zoom 1), then places scene and pet. */
+static void view_update(void)
+{
+    const float cx = screen_w() / 2.0f;
+    const float cy = screen_h() / 2.0f;
+    app.cam_x = cx;
+    app.cam_y = cy;
+    if (app.zoom > 1) {
+        const float half_w = cx / app.zoom;
+        const float half_h = cy / app.zoom;
+        app.cam_x = LV_CLAMP(half_w, app.pet_x, screen_w() - half_w);
+        app.cam_y = LV_CLAMP(half_h, feet_y() - (float)FEET_Y / app.zoom, screen_h() - half_h);
+    }
+    scene_view_set_camera(app.scene_view, app.cam_x, app.cam_y, app.zoom);
+    if (app.player) {
+        player_set_view(app.player, app.zoom, app.facing_left != app.pack->faces_left);
+        player_set_pos(app.player, (int32_t)lroundf((app.pet_x - app.cam_x) * app.zoom + cx),
+                       (int32_t)lroundf((feet_y() - app.cam_y) * app.zoom + cy));
+    }
+}
+
+static float screen_to_world_x(int32_t x)
+{
+    return (x - screen_w() / 2.0f) / app.zoom + app.cam_x;
 }
 
 /** Shows scene `index` behind the pet, or none for -1. */
@@ -271,14 +360,16 @@ static void scene_open(int index)
         app.scene_view = scene_view_create(app.backdrop, app.scene);
         scene_view_set_night(app.scene_view, pet_is_night(now_s()));
     }
-    player_place();
+    app.pet_x = walk_clamp(app.pet_x);
+    app.target_x = walk_clamp(app.target_x);
+    view_update();
     status_update();
 }
 
 /** Shows the looping state that fits the needs, unless a reaction or debug state plays. */
 static void base_update(void)
 {
-    if (!app.player || app.reacting || app.debug_hold) {
+    if (!app.player || app.reacting || app.debug_hold || app.walking) {
         return;
     }
     const char *base = pet_base_state(&app.pet);
@@ -288,11 +379,87 @@ static void base_update(void)
     }
 }
 
+static void walk_stop(void)
+{
+    app.walking = false;
+    lv_timer_pause(app.walk_timer);
+}
+
+static void walk_cb(lv_timer_t *t)
+{
+    LV_UNUSED(t);
+    const float step = app.walk_speed * WALK_MS / 1000.0f;
+    const float d = app.target_x - app.pet_x;
+    if (fabsf(d) <= step) {
+        app.pet_x = app.target_x;
+        walk_stop();
+        base_update();
+    } else {
+        app.pet_x += d > 0 ? step : -step;
+    }
+    view_update();
+}
+
+/** Strolls (or scampers, with `run`) to world x. Asleep, or while a debug state shows, the pet stays put. */
+static void walk_to(float x, bool run)
+{
+    if (!app.player || app.pet.asleep || app.debug_hold) {
+        return;
+    }
+    app.target_x = walk_clamp(x);
+    if (fabsf(app.target_x - app.pet_x) < WALK_MIN_PX) {
+        return;
+    }
+    app.facing_left = app.target_x < app.pet_x;
+    app.reacting = false;
+    app.walking = true;
+    app.walk_speed = run ? SCAMPER_SPEED_PX_S : WALK_SPEED_PX_S;
+    player_set_state(app.player, run ? "scamper" : "stroll");
+    lv_timer_resume(app.walk_timer);
+    view_update();
+    status_update();
+}
+
+/** True if the pack has its own frames for `slot`, not a fallback to `instead`. */
+static bool pack_has(const char *slot, const char *instead)
+{
+    return pack_resolve(app.pack, slot) != pack_resolve(app.pack, instead);
+}
+
+/**
+ * Now and then the pet walks somewhere on its own. A cheerful, rested pet sometimes scampers, and
+ * a hungry or sad one wanders less. Tired and sleeping pets stay put.
+ */
+static void wander_cb(lv_timer_t *t)
+{
+    lv_timer_set_period(t, lv_rand(WANDER_MIN_MS, WANDER_MAX_MS));
+    if (!app.player || app.runner || app.walking || app.reacting || app.debug_hold || app.screen_off ||
+        menu_is_open() || !pack_has("stroll", "idle")) {
+        return;
+    }
+    const char *base = pet_base_state(&app.pet);
+    const bool cheerful = strcmp(base, "idle") == 0;
+    const bool gloomy = strcmp(base, "hungry") == 0 || strcmp(base, "sad") == 0;
+    if (!cheerful && !(gloomy && lv_rand(0, 99) < WANDER_GLOOMY_PERCENT)) {
+        return;
+    }
+    const float left = walk_clamp(0.0f);
+    const float right = walk_clamp((float)screen_w());
+    float x = left + (float)lv_rand(0, (uint32_t)(right - left));
+    if (fabsf(x - app.pet_x) < WANDER_MIN_PX) {
+        x = app.pet_x + (x < app.pet_x ? -WANDER_MIN_PX : WANDER_MIN_PX);
+    }
+    const bool run = cheerful && app.pet.mood >= SCAMPER_MOOD && app.pet.energy >= SCAMPER_ENERGY &&
+                     lv_rand(0, 99) < SCAMPER_PERCENT && pack_has("scamper", "stroll");
+    walk_to(x, run);
+}
+
 static void react(const char *state)
 {
     if (!app.player || !state || app.debug_hold) {
         return;
     }
+    walk_stop();
     app.reacting = true;
     app.reaction_loops = pack_resolve(app.pack, state)->loop;
     app.reaction_start = lv_tick_get();
@@ -387,7 +554,8 @@ static void pack_open(int index)
     lv_obj_set_hidden(app.message, true);
     app.player = player_create(app.stage, app.pack);
     player_set_callbacks(app.player, on_done, NULL, NULL);
-    player_place();
+    walk_stop();
+    view_update();
     base_update();
     status_update();
 }
@@ -431,15 +599,16 @@ static void menu_feed(void)
 
 static void play_picked(int i)
 {
-    if (i == 1) {
+    if (i == 0) {
+        app_play();
+    } else if (i == 1) {
         menu_main();
     }
 }
 
 static void menu_play(void)
 {
-    /* The runner arrives in M3. */
-    const menu_item_t items[] = {{"Jump & Run (soon)", false, false}, {"Back", true, false}};
+    const menu_item_t items[] = {{"Jump & Run", app.pack != NULL, false}, {"Back", true, false}};
     menu_list_open("Play", items, COUNT(items), play_picked);
 }
 
@@ -486,6 +655,7 @@ static void main_picked(int i)
     case 1: menu_play(); break;
     case 2: menu_pets(); break;
     case 3: menu_scenes(); break;
+    case 4: app_set_zoom(app.zoom == 1 ? 2 : 1); break;
     default: break;
     }
 }
@@ -497,8 +667,146 @@ static void menu_main(void)
         {"Play", true, false},
         {"Pets", app.pack_count > 0, false},
         {"Scenes", true, false},
+        {app.zoom == 1 ? "Zoom in" : "Zoom out", app.player != NULL, false},
     };
     menu_list_open("Menu", items, COUNT(items), main_picked);
+}
+
+/* The runner covers the home screen, which gives up its player and scene view meanwhile. */
+
+/** Brings the home pet and scene back after a run. */
+static void home_show(void)
+{
+    app.player = player_create(app.stage, app.pack);
+    player_set_callbacks(app.player, on_done, NULL, NULL);
+    if (app.scene) {
+        app.scene_view = scene_view_create(app.backdrop, app.scene);
+        scene_view_set_night(app.scene_view, pet_is_night(now_s()));
+    }
+    view_update();
+    base_update();
+    status_update();
+}
+
+/** The home scene if the runner may use it, else the first runner scene, else none. */
+static const scene_t *runner_scene_pick(void)
+{
+    if (app.scene && find_entry(app.runner_scenes, app.runner_scene_count, scene_id(app.scene)) >= 0) {
+        return app.scene;
+    }
+    char path[PATH_LEN];
+    if (app.runner_scene_count &&
+        snprintf(path, sizeof path, "%s/packs/%s", app.storage, app.runner_scenes[0].id) < (int)sizeof path) {
+        app.runner_scene = scene_load(path);
+    }
+    return app.runner_scene;
+}
+
+/** Counts a finished or abandoned run toward the needs and the best score. */
+static void run_count(void)
+{
+    const runner_result_t result = runner_result(app.runner);
+    pet_play(&app.pet, result.seconds);
+    app.new_best = result.score > app.best;
+    if (app.new_best) {
+        app.best = result.score;
+        const runner_save_t s = {RUNNER_VERSION, app.best};
+        hal_save(RUNNER_KEY, &s, sizeof s);
+    }
+    save();
+}
+
+static void run_exit(void)
+{
+    menu_close();
+    runner_delete(app.runner);
+    app.runner = NULL;
+    scene_free(app.runner_scene);
+    app.runner_scene = NULL;
+    home_show();
+}
+
+static void over_picked(int i)
+{
+    if (i == 0) {
+        app.run_over = false;
+        runner_restart(app.runner);
+    } else {
+        run_exit();
+    }
+}
+
+static void over_menu(void)
+{
+    char title[48];
+    const unsigned score = runner_result(app.runner).score;
+    snprintf(title, sizeof title, app.new_best ? "New best %u" : "Score %u", score);
+    const menu_item_t items[] = {{"Again", true, false}, {"Home", true, false}};
+    menu_list_open(title, items, COUNT(items), over_picked);
+}
+
+static void run_over_cb(runner_t *runner)
+{
+    LV_UNUSED(runner);
+    app.run_over = true;
+    run_count();
+    over_menu();
+}
+
+static void pause_picked(int i)
+{
+    if (i == 1) {
+        run_count();
+        run_exit();
+    } else {
+        runner_set_paused(app.runner, false);
+    }
+}
+
+static void pause_menu(void)
+{
+    runner_set_paused(app.runner, true);
+    const menu_item_t items[] = {{"Resume", true, false}, {"Quit", true, false}};
+    menu_list_open("Paused", items, COUNT(items), pause_picked);
+}
+
+void app_play(void)
+{
+    if (app.runner || !app.pack) {
+        return;
+    }
+    menu_close();
+    if (!pet_can_play(&app.pet)) {
+        react("tired");
+        return;
+    }
+    pet_act(&app.pet, PET_WAKE, now_s());
+    walk_stop();
+    app.reacting = false;
+    player_delete(app.player);
+    app.player = NULL;
+    scene_view_delete(app.scene_view);
+    app.scene_view = NULL;
+    app.run_over = false;
+    app.runner = runner_create(lv_screen_active(), app.pack, runner_scene_pick(), pet_is_night(now_s()), run_over_cb);
+    if (!app.runner) {
+        scene_free(app.runner_scene);
+        app.runner_scene = NULL;
+        home_show();
+    }
+}
+
+/** Freezes the home pet and scene while a menu covers them, so the menu stays quick to draw. */
+static void menu_hook(bool open)
+{
+    if (open && app.walking) {
+        walk_stop();
+        base_update();
+    }
+    if (app.player) {
+        player_set_paused(app.player, open);
+    }
+    scene_view_set_paused(app.scene_view, open);
 }
 
 static void screen_set(bool on)
@@ -507,6 +815,15 @@ static void screen_set(bool on)
     lv_obj_set_hidden(app.blackout, on);
     if (!on) {
         menu_close();
+        if (app.runner) {
+            runner_set_paused(app.runner, true);
+        }
+    } else if (app.runner) {
+        if (app.run_over) {
+            over_menu();
+        } else {
+            pause_menu();
+        }
     }
     hal_screen_set(on);
 }
@@ -520,7 +837,11 @@ static void blackout_clicked_cb(lv_event_t *e)
 static void tap_timer_cb(lv_timer_t *t)
 {
     lv_timer_pause(t);
-    trigger("tap");
+    if (app.touch.tap_on_pet) {
+        trigger("tap");
+    } else {
+        walk_to(screen_to_world_x(app.touch.tap.x), false);
+    }
 }
 
 /** Back and forth movement while pressed counts as stroking. */
@@ -540,7 +861,7 @@ static void stroke_track(lv_point_t p)
     app.touch.dir = dir;
     app.touch.travel += LV_ABS(dx);
     app.touch.last = p;
-    if (app.touch.reversals >= STROKE_REVERSALS && app.touch.travel >= STROKE_TRAVEL_PX) {
+    if (app.touch.on_pet && app.touch.reversals >= STROKE_REVERSALS && app.touch.travel >= STROKE_TRAVEL_PX) {
         app.touch.stroked = true;
         app.touch.reversals = 0;
         app.touch.travel = 0;
@@ -572,6 +893,7 @@ static void touch_cb(lv_event_t *e)
         memset(&app.touch, 0, sizeof app.touch);
         app.touch.start = p;
         app.touch.last = p;
+        app.touch.on_pet = app.player && player_hit(app.player, p.x, p.y);
         break;
     case LV_EVENT_PRESSING:
         lv_indev_get_point(indev, &p);
@@ -579,20 +901,24 @@ static void touch_cb(lv_event_t *e)
         break;
     case LV_EVENT_SINGLE_CLICKED:
         if (!app.touch.moved) {
+            app.touch.tap = app.touch.start;
+            app.touch.tap_on_pet = app.touch.on_pet;
             lv_timer_reset(app.tap_timer);
             lv_timer_resume(app.tap_timer);
         }
         break;
     case LV_EVENT_DOUBLE_CLICKED:
+        /* At 2x a big pet can fill the screen, so any double tap zooms back out. */
         lv_timer_pause(app.tap_timer);
-        if (!app.touch.moved) {
-            trigger("double_tap");
+        if (app.touch.moved) {
+            break;
         }
-        break;
-    case LV_EVENT_LONG_PRESSED:
-        if (!app.touch.moved) {
-            lv_timer_pause(app.tap_timer);
-            menu_main();
+        if (app.zoom > 1) {
+            app_set_zoom(1);
+        } else if (app.touch.on_pet) {
+            trigger("double_tap");
+        } else {
+            app_set_zoom(2);
         }
         break;
     case LV_EVENT_GESTURE:
@@ -675,12 +1001,23 @@ void app_create(const app_config_t *config)
     lv_obj_add_event_cb(app.blackout, blackout_clicked_cb, LV_EVENT_CLICKED, NULL);
     lv_obj_set_hidden(app.blackout, true);
 
+    menu_set_hook(menu_hook);
     app.tap_timer = lv_timer_create(tap_timer_cb, LV_INDEV_DEF_DOUBLE_CLICK_TIME, NULL);
     lv_timer_pause(app.tap_timer);
+    app.walk_timer = lv_timer_create(walk_cb, WALK_MS, NULL);
+    lv_timer_pause(app.walk_timer);
+    app.wander_timer = lv_timer_create(wander_cb, lv_rand(WANDER_MIN_MS, WANDER_MAX_MS), NULL);
+    app.zoom = 1;
+    app.pet_x = app.target_x = screen_w() / 2.0f;
 
     char saved_pack[PACK_NAME_MAX];
     char saved_scene[PACK_NAME_MAX];
     restore(saved_pack, saved_scene);
+    runner_save_t runner_save;
+    if (hal_load(RUNNER_KEY, &runner_save, sizeof runner_save) == sizeof runner_save &&
+        runner_save.version == RUNNER_VERSION) {
+        app.best = runner_save.best;
+    }
     app.last_tick = now_s();
     app.last_save = app.last_tick;
 
@@ -694,7 +1031,6 @@ void app_create(const app_config_t *config)
 void app_input(app_input_t input)
 {
     static const char *const NAMES[] = {
-        [APP_INPUT_BUTTON] = "button",
         [APP_INPUT_BUTTON_HOLD] = "button_hold",
         [APP_INPUT_SHAKE] = "shake",
         [APP_INPUT_LOUD_SOUND] = "loud_sound",
@@ -703,8 +1039,34 @@ void app_input(app_input_t input)
         screen_set(app.screen_off);
         return;
     }
-    if (app.screen_off && (input == APP_INPUT_BUTTON || input == APP_INPUT_BUTTON_HOLD)) {
+    if (app.screen_off && (input == APP_INPUT_BUTTON || input == APP_INPUT_BUTTON_HOLD || input == APP_INPUT_BUTTON_DOUBLE)) {
         screen_set(true);
+        return;
+    }
+    if (input == APP_INPUT_BUTTON_DOUBLE) {
+        if (!app.runner) {
+            menu_close();
+            app_set_zoom(app.zoom == 1 ? 2 : 1);
+        }
+        return;
+    }
+    if (input == APP_INPUT_BUTTON && app.runner) {
+        if (!menu_is_open()) {
+            pause_menu();
+        } else if (app.run_over) {
+            run_exit();
+        } else {
+            menu_close();
+            runner_set_paused(app.runner, false);
+        }
+        return;
+    }
+    if (input == APP_INPUT_BUTTON) {
+        if (menu_is_open()) {
+            menu_close();
+        } else {
+            menu_main();
+        }
         return;
     }
     trigger(NAMES[input]);
@@ -712,8 +1074,12 @@ void app_input(app_input_t input)
 
 void app_debug_set_state(const char *state)
 {
+    if (app.runner) {
+        return;
+    }
     app.debug_hold = state != NULL;
     app.reacting = false;
+    walk_stop();
     if (state && app.player) {
         player_set_state(app.player, state);
     }
@@ -729,12 +1095,18 @@ void app_debug_step_state(int delta)
 
 void app_debug_step_pack(int delta)
 {
+    if (app.runner) {
+        return;
+    }
     pack_open(app.pack_index + delta);
     save();
 }
 
 void app_next_scene(void)
 {
+    if (app.runner) {
+        return;
+    }
     scene_open(app.scene_index + 1 < app.scene_count ? app.scene_index + 1 : -1);
     save();
 }
@@ -743,4 +1115,16 @@ void app_debug_advance(int64_t seconds)
 {
     app.clock_offset += seconds;
     logic_cb(NULL);
+}
+
+void app_set_zoom(int32_t zoom)
+{
+    zoom = LV_CLAMP(1, zoom, PACK_ZOOM_MAX);
+    if (zoom != app.zoom) {
+        LV_LOG_USER("zoom %d", (int)zoom);
+        app.zoom = zoom;
+        view_update();
+        status_update();
+        save();
+    }
 }

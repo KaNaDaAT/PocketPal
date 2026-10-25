@@ -17,6 +17,8 @@ struct player {
     lv_timer_t *timer;
     int32_t x;
     int32_t y;
+    int32_t zoom;
+    bool mirror;
     char state[PACK_NAME_MAX];
     char pending[PACK_NAME_MAX];
     pack_anim_t *anim;
@@ -33,8 +35,8 @@ struct player {
 
     pack_anim_t *pinned[PINS];
     int pinned_count;
-    /* Compressed or pixel art packs prepare each frame in one of two buffers, so the one on screen
-     * stays intact. */
+    /* Frames that are decoded, scaled or mirrored first go to one of two buffers, so the one on
+     * screen stays intact. */
     uint8_t *scratch[2];
     lv_image_dsc_t decoded[2];
     int next_scratch;
@@ -76,11 +78,24 @@ static void pins_update(player_t *p)
     p->pinned_count = kept;
 }
 
+/** The factor LVGL still scales by. Core scales by the zoom, and pixel art by the pack scale too. */
+static int32_t lvgl_scale(const player_t *p)
+{
+    return p->pack->upscale ? 1 : p->pack->scale;
+}
+
+/** Left edge of a span [x, x + w) of frame pixels, relative to the anchor, after mirroring. */
+static int32_t span_left(const player_t *p, int32_t x, int32_t w)
+{
+    return p->mirror ? p->anim->anchor_x - x - w : x - p->anim->anchor_x;
+}
+
 static void show(player_t *p)
 {
     const pack_frame_t *f = &p->anim->frames[p->frame];
     uint8_t *scratch = p->scratch[p->next_scratch];
-    const lv_image_dsc_t *img = pack_frame_image(p->pack, p->anim, p->frame, scratch, &p->decoded[p->next_scratch]);
+    const lv_image_dsc_t *img =
+        pack_frame_image(p->pack, p->anim, p->frame, p->zoom, p->mirror, scratch, &p->decoded[p->next_scratch]);
     if (!img) {
         lv_obj_set_hidden(p->img, true);
         return;
@@ -88,10 +103,10 @@ static void show(player_t *p)
     if (img->data == scratch) {
         p->next_scratch ^= 1;
     }
-    const int32_t s = p->pack->scale;
+    const int32_t s = p->pack->scale * p->zoom;
     lv_obj_set_hidden(p->img, false);
-    frames_image_show(p->img, img, p->pack->upscale ? 1 : s);
-    lv_obj_set_pos(p->img, p->x + (f->x - p->anim->anchor_x) * s, p->y + (f->y - p->anim->anchor_y) * s);
+    frames_image_show(p->img, img, lvgl_scale(p));
+    lv_obj_set_pos(p->img, p->x + span_left(p, f->x, f->img.header.w) * s, p->y + (f->y - p->anim->anchor_y) * s);
 }
 
 /** Fires the events of the current frame. Returns false if a callback switched animations. */
@@ -222,11 +237,10 @@ player_t *player_create(lv_obj_t *parent, pack_t *pack)
         return NULL;
     }
     p->pack = pack;
-    if (pack->scratch_bytes) {
-        p->scratch[0] = hal_bulk_alloc(pack->scratch_bytes);
-        p->scratch[1] = hal_bulk_alloc(pack->scratch_bytes);
-    }
-    p->img = frames_image_create(parent, pack->upscale ? 1 : pack->scale, pack->nearest);
+    p->scratch[0] = hal_bulk_alloc(pack->scratch_bytes);
+    p->scratch[1] = hal_bulk_alloc(pack->scratch_bytes);
+    p->zoom = 1;
+    p->img = frames_image_create(parent, lvgl_scale(p), pack->nearest);
     snprintf(p->state, sizeof p->state, "idle");
     p->timer = lv_timer_create(tick, TICK_MS, p);
     start(p, pack->idle);
@@ -250,9 +264,56 @@ void player_delete(player_t *p)
 
 void player_set_pos(player_t *p, int32_t x, int32_t y)
 {
-    p->x = x;
-    p->y = y;
-    show(p);
+    if (p->x != x || p->y != y) {
+        p->x = x;
+        p->y = y;
+        show(p);
+    }
+}
+
+void player_set_view(player_t *p, int32_t zoom, bool mirror)
+{
+    zoom = LV_CLAMP(1, zoom, PACK_ZOOM_MAX);
+    if (p->zoom != zoom || p->mirror != mirror) {
+        p->zoom = zoom;
+        p->mirror = mirror;
+        lv_image_set_scale(p->img, LV_SCALE_NONE * lvgl_scale(p));
+        show(p);
+    }
+}
+
+void player_get_hitbox(const player_t *p, lv_area_t *area)
+{
+    const pack_anim_t *a = p->anim;
+    const int32_t s = p->pack->scale * p->zoom;
+    area->x1 = p->x + span_left(p, a->hitbox[0], a->hitbox[2]) * s;
+    area->y1 = p->y + (a->hitbox[1] - a->anchor_y) * s;
+    area->x2 = area->x1 + a->hitbox[2] * s - 1;
+    area->y2 = area->y1 + a->hitbox[3] * s - 1;
+}
+
+bool player_hit(const player_t *p, int32_t x, int32_t y)
+{
+    lv_area_t a;
+    player_get_hitbox(p, &a);
+    return x >= a.x1 && x <= a.x2 && y >= a.y1 && y <= a.y2;
+}
+
+void player_set_paused(player_t *p, bool paused)
+{
+    if (paused) {
+        lv_timer_pause(p->timer);
+    } else {
+        p->frame_start = lv_tick_get();
+        lv_timer_resume(p->timer);
+    }
+}
+
+void player_set_opa(player_t *p, lv_opa_t opa)
+{
+    if (lv_obj_get_style_opa(p->img, 0) != opa) {
+        lv_obj_set_style_opa(p->img, opa, 0);
+    }
 }
 
 void player_set_state(player_t *p, const char *state)

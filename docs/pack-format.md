@@ -55,7 +55,7 @@ Names of packs, animations and images use lowercase letters, digits and undersco
     { "from": "fall",  "to": "run",   "via": "land" }
   ],
   "reactions": {
-    "button": "happy",
+    "button_hold": "happy",
     "swipe_up": "backflip",
     "shake": null
   }
@@ -78,8 +78,9 @@ Names of packs, animations and images use lowercase letters, digits and undersco
 | filter | depends on scale | `nearest` or `linear`. Nearest when scale is above 1 |
 | resize | 1 | Factor the tool applies to source frames before compiling, for art drawn larger than needed |
 | anchor | bottom center | `[x, y]` feet position in source frame pixels. Frames line up on this point |
-| hitbox | first frame | `[x, y, w, h]` collision box for the runner, in source frame pixels. Defaults to the opaque area of the first frame |
+| hitbox | first frame | `[x, y, w, h]` in source frame pixels: where a tap counts as on the pet, and the runner's collision box. Defaults to the opaque area of the first frame |
 | load | `auto` | RAM hint: `auto`, `all` or `on_demand`. See [design.md](design.md#memory-and-loading) |
+| faces | `right` | Which way the frames look. The pet is mirrored to walk the other way |
 | animations | none | Per animation settings |
 | transitions | none | See Transitions |
 | reactions | none | See Reactions |
@@ -105,8 +106,17 @@ Slots are the animation names the firmware asks for. Any other name is a helper,
 
 | Group | Slots |
 |---|---|
-| home | idle (required), happy, sad, hungry, tired, eat, sleep, poked, petted, dizzy, startled |
+| home | idle (required), happy, sad, hungry, tired, eat, sleep, poked, petted, dizzy, startled, stroll, scamper |
 | runner | walk, run, dash, jump, fall, hurt |
+
+The runner plays walk below its run speed and run above it, dash for a dash, jump on a jump
+(which should flow into fall through `next`), fall when the pet is in the air after a dash or a
+hit, and hurt for a hit.
+
+`stroll` is the home screen walk, at home size. The runner's `walk` is a separate, smaller
+animation. Without a stroll animation the pet glides there in its idle animation, and it does
+not wander on its own. `scamper` is the home screen run, used now and then when the pet wanders.
+Without it the pet only strolls.
 
 The list grows with the pet logic. A pack never fails because it lacks a newer slot.
 
@@ -118,6 +128,7 @@ Built-in fallbacks for missing slots:
 | run | walk |
 | dash | run |
 | fall | jump |
+| scamper | stroll |
 | anything else | idle |
 
 A built-in fallback is one step only. If walk and run are both missing, walk uses idle. A
@@ -153,7 +164,6 @@ default, and `null` turns a default off.
 | double_tap | happy | mood up a little |
 | stroke | petted | mood up, at most every 1.5 s |
 | swipe_up, swipe_down, swipe_left, swipe_right | none | none |
-| button | none | none (BOOT button, short press) |
 | button_hold | none | none (BOOT button, held) |
 | shake | dizzy | mood down |
 | loud_sound | startled | mood down a little |
@@ -162,8 +172,13 @@ default, and `null` turns a default off.
   for it.
 - **A looping reaction** plays for 3 s, then the pet goes back to the state its needs call for.
 - **A sleeping pet** wakes up from any input except a stroke, and plays no reaction.
-- **Fixed inputs** cannot be mapped: long press opens the menu, and the PWR button turns the screen
-  on and off. Holding PWR switches the board off in hardware.
+- **Tap and double tap count on the pet only,** inside the current animation's hitbox, and so
+  does a stroke that starts on it. Off the pet, a tap makes it stroll there and a double tap
+  zooms in. At 2x any double tap zooms out, since a big pet can fill the screen.
+- **In the editor,** an animation's "Plays on" sets these: ticking "Tap on the pet" on `petted`
+  writes `"reactions": {"tap": "petted"}`.
+- **Fixed inputs** cannot be mapped: BOOT (short press) opens and closes the menu, and the PWR
+  button turns the screen on and off. Holding PWR switches the board off in hardware.
 
 ### Timing
 
@@ -212,7 +227,7 @@ Each image is `<name>.png`, or a folder `<name>/` of frames for an animated laye
 | format, type, name, id, author | | As in character packs, with type `scene` |
 | scale, filter, resize | | As in character packs |
 | use | both | Where it can be selected: `home`, `runner` |
-| ground_y | none | The line the character's anchor stands on, in scene pixels from the top. Without it the pet stands a bit below the middle |
+| ground_y | none | The line the character's anchor stands on, in scene pixels from the top. Without it the pet stands a bit below the middle. The runner moves the scene so this line meets its own ground |
 | layers | required | Drawn back to front |
 | night | none | `{ "image": "replacement" }` swapped in at night (22:00 to 07:00). The replacement needs the same size and frame count |
 
@@ -223,7 +238,7 @@ Each image is `<name>.png`, or a folder `<name>/` of frames for an animated laye
 | image | required | Image or frame folder name |
 | scroll | 0 | Runner parallax. 0 stays still, 1 moves with the ground |
 | drift | 0 | Own movement to the left in pixels per second, for clouds |
-| repeat | false | Tile horizontally. Without repeat a layer is centered, and a drifting one wraps around the screen |
+| repeat | false | Tile horizontally. Without repeat a layer is centered, and one that drifts or scrolls in the runner wraps around the screen |
 | y | 0 | Vertical offset in scene pixels |
 | fps, loop | pack fps, true | Animated layers only |
 

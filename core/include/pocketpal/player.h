@@ -24,6 +24,20 @@ void player_delete(player_t *player);
 /** Screen point where the animation's anchor (the feet) sits. */
 void player_set_pos(player_t *player, int32_t x, int32_t y);
 
+/** Draws the pet `zoom` times larger (1 or 2), and mirrored left to right with `mirror`. */
+void player_set_view(player_t *player, int32_t zoom, bool mirror);
+
+/** True if a screen point lies on the current animation's hitbox. */
+bool player_hit(const player_t *player, int32_t x, int32_t y);
+
+/** The current animation's hitbox, in the parent's pixels. */
+void player_get_hitbox(const player_t *player, lv_area_t *area);
+
+void player_set_opa(player_t *player, lv_opa_t opa);
+
+/** Stops the animation on its current frame, or lets it go on. */
+void player_set_paused(player_t *player, bool paused);
+
 /**
  * Switches to a state. Setting the current state again restarts it, unless it loops. While a
  * non-interruptible animation plays, the newest request waits until it ends.

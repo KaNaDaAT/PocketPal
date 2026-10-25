@@ -6,6 +6,7 @@
 #define MAX_GAP (7 * 24 * HOUR)
 #define NIGHT_START 22
 #define NIGHT_END 7
+#define CLOCK_SET_AFTER 1735689600 /* 2025-01-01. Earlier means the board has not set its clock */
 
 /* Change per hour. Awake, a fed and rested pet lasts about half a day before it needs care. */
 #define HUNGER_AWAKE 6.0f
@@ -21,6 +22,10 @@
 #define EXHAUSTED_AT 10.0f
 #define FULL_AT 10.0f
 #define MORNING_ENERGY 60.0f
+#define PLAY_MOOD 3.0f
+#define PLAY_MOOD_PER_MIN 6.0f
+#define PLAY_MOOD_MAX 15.0f
+#define PLAY_ENERGY_PER_MIN 8.0f
 #define WOKEN_AWAKE_S (15 * 60)
 
 static float clamp(float v)
@@ -30,6 +35,9 @@ static float clamp(float v)
 
 bool pet_is_night(int64_t now)
 {
+    if (now < CLOCK_SET_AFTER) {
+        return false;
+    }
     const time_t t = (time_t)now;
     const struct tm *local = localtime(&t);
     return local && (local->tm_hour >= NIGHT_START || local->tm_hour < NIGHT_END);
@@ -111,6 +119,19 @@ bool pet_feed(pet_t *pet, float hunger, float mood)
     pet->hunger = clamp(pet->hunger + hunger);
     pet->mood = clamp(pet->mood + mood);
     return true;
+}
+
+bool pet_can_play(const pet_t *pet)
+{
+    return pet->energy > EXHAUSTED_AT;
+}
+
+void pet_play(pet_t *pet, int64_t seconds)
+{
+    const float minutes = (float)seconds / 60.0f;
+    const float mood = PLAY_MOOD + PLAY_MOOD_PER_MIN * minutes;
+    pet->mood = clamp(pet->mood + (mood < PLAY_MOOD_MAX ? mood : PLAY_MOOD_MAX));
+    pet->energy = clamp(pet->energy - PLAY_ENERGY_PER_MIN * minutes);
 }
 
 const char *pet_base_state(const pet_t *pet)

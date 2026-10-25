@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Pal Studio</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='studio.css') }}">
+</head>
+<body>
+  <header class="menubar">
+    <div class="brand"><span class="dot"></span>Pal Studio</div>
+    <nav class="menus" id="menus">
+      <div class="menu">
+        <button class="menu-button">File</button>
+        <div class="menu-list">
+          <button data-cmd="new-pack">New pack...</button>
+          <button data-cmd="open-pack">Open pack...<kbd>Ctrl+O</kbd></button>
+          <div class="sep"></div>
+          <button data-cmd="save" data-needs="pack">Save<kbd>Ctrl+S</kbd></button>
+          <button data-cmd="reload" data-needs="pack">Reload from disk</button>
+          <button data-cmd="reveal" data-needs="pack">Show in Explorer</button>
+        </div>
+      </div>
+      <div class="menu">
+        <button class="menu-button">Pack</button>
+        <div class="menu-list">
+          <button data-cmd="new-asset" data-needs="pack" id="menu-new-asset">New animation...<kbd>Ctrl+N</kbd></button>
+          <button data-cmd="import-frames" data-needs="asset">Replace frames of selection...</button>
+          <button data-cmd="append-frames" data-needs="asset">Add frames to selection...</button>
+          <button data-cmd="remove-asset" data-needs="asset">Move selection to trash</button>
+          <div class="sep"></div>
+          <button data-cmd="select-pack" data-needs="pack">Pack settings</button>
+          <button data-cmd="validate" data-needs="pack">Validate</button>
+          <button data-cmd="build" data-needs="pack">Build<kbd>Ctrl+B</kbd></button>
+        </div>
+      </div>
+      <div class="menu">
+        <button class="menu-button">Run</button>
+        <div class="menu-list">
+          <button data-cmd="deploy" data-needs="pack">Deploy to simulator<kbd>F5</kbd></button>
+          <button data-cmd="start-sim">Start simulator</button>
+        </div>
+      </div>
+      <div class="menu">
+        <button class="menu-button">Board</button>
+        <div class="menu-list">
+          <button data-cmd="flash" data-needs="pack">Flash over USB...</button>
+          <button disabled title="The firmware does not join Wi-Fi yet">Upload over Wi-Fi</button>
+        </div>
+      </div>
+    </nav>
+    <div class="title"><span id="pack-title">No pack open</span><span id="dirty" class="badge warn" hidden>unsaved</span></div>
+    <div class="quick">
+      <button data-cmd="deploy" data-needs="pack" title="Deploy to simulator (F5)">Simulator</button>
+      <button data-cmd="flash" data-needs="pack" title="Flash over USB">Board</button>
+      <button data-cmd="save" data-needs="pack" class="primary" id="save-button">Save</button>
+    </div>
+  </header>
+
+  <main class="workspace">
+    <aside class="side left">
+      <section class="panel" id="pack-panel">
+        <header class="panel-head"><span>Pack</span></header>
+        <div id="pack-info" class="pack-info"></div>
+      </section>
+      <section class="panel grow">
+        <header class="panel-head">
+          <span id="assets-title">Animations</span>
+          <button class="icon" data-cmd="new-asset" data-needs="pack" title="New (Ctrl+N)">+</button>
+        </header>
+        <input id="asset-filter" class="filter" placeholder="Filter" autocomplete="off">
+        <div id="asset-list" class="asset-list"></div>
+      </section>
+    </aside>
+
+    <section class="center">
+      <div class="toolbar">
+        <label>View
+          <select id="view-zoom">
+            <option value="fit">Fit</option>
+            <option value="1">Device size</option>
+            <option value="2">2x</option>
+          </select>
+        </label>
+        <label>Background
+          <select id="view-bg">
+            <option value="device">Device black</option>
+            <option value="checker">Checker</option>
+            <option value="scene">Scene...</option>
+          </select>
+        </label>
+        <label class="check"><input type="checkbox" id="view-mask" checked>Round screen</label>
+        <label class="check"><input type="checkbox" id="view-anchor" checked>Anchor</label>
+        <label class="check"><input type="checkbox" id="view-hitbox">Hitbox</label>
+        <label class="check" id="night-toggle" hidden><input type="checkbox" id="view-night">Night</label>
+        <label id="scroll-control" hidden>Runner scroll<input type="range" id="view-scroll" min="0" max="2000" value="0"></label>
+      </div>
+      <div class="stage" id="stage">
+        <canvas id="screen" width="466" height="466"></canvas>
+        <div class="stage-empty" id="stage-empty">
+          <p>Open a pack to start.</p>
+          <div class="row">
+            <button data-cmd="open-pack" class="primary">Open pack...</button>
+            <button data-cmd="new-pack">New pack...</button>
+          </div>
+          <div id="recent" class="recent"></div>
+        </div>
+      </div>
+      <div class="transport">
+        <button class="icon" id="prev-frame" title="Previous frame (Left)">&lsaquo;</button>
+        <button class="icon play" id="play" title="Play or pause (Space)">Play</button>
+        <button class="icon" id="next-frame" title="Next frame (Right)">&rsaquo;</button>
+        <label class="check"><input type="checkbox" id="repeat" checked>Repeat</label>
+        <span id="frame-label" class="muted"></span>
+        <span class="spacer"></span>
+        <label>Speed
+          <select id="speed">
+            <option value="0.25">0.25x</option>
+            <option value="0.5">0.5x</option>
+            <option value="1" selected>1x</option>
+            <option value="2">2x</option>
+          </select>
+        </label>
+      </div>
+      <div class="filmstrip" id="filmstrip"></div>
+    </section>
+
+    <aside class="side right">
+      <div class="tabs">
+        <button class="tab active" data-tab="props">Properties</button>
+        <button class="tab" data-tab="json">pack.json</button>
+      </div>
+      <div id="inspector" class="inspector"></div>
+      <div id="json-pane" class="json-pane" hidden>
+        <textarea id="json-text" spellcheck="false"></textarea>
+        <div class="row"><button id="json-apply">Apply</button><span id="json-error" class="error-text"></span></div>
+      </div>
+    </aside>
+  </main>
+
+  <footer class="output" id="output">
+    <header class="panel-head">
+      <span>Output</span>
+      <span id="problem-count" class="badge"></span>
+      <span class="spacer"></span>
+      <button class="link" id="output-clear">Clear</button>
+      <button class="link" id="output-toggle">Hide</button>
+    </header>
+    <div id="log" class="log"></div>
+  </footer>
+
+  <div id="modal" class="modal" hidden></div>
+  <div id="busy" class="busy" hidden><div class="spinner"></div><span id="busy-text"></span></div>
+  <script src="{{ url_for('static', filename='studio.js') }}"></script>
+</body>
+</html>

@@ -42,13 +42,19 @@ void pet_act(pet_t *pet, pet_action_t action, int64_t now);
  */
 bool pet_feed(pet_t *pet, float hunger, float mood);
 
+/** False when the pet is too exhausted to play. */
+bool pet_can_play(const pet_t *pet);
+
+/** A game that lasted `seconds`: mood goes up by at most 15, energy goes down by 8 a minute. */
+void pet_play(pet_t *pet, int64_t seconds);
+
 /**
  * The looping state that fits the needs right now: sleep, hungry, tired, sad or idle. The pet
  * sleeps at night and when exhausted, and wakes during the day once its energy is back.
  */
 const char *pet_base_state(const pet_t *pet);
 
-/** True between 22:00 and 07:00 local time. */
+/** True between 22:00 and 07:00 local time. Always false while the clock is unset (before 2025). */
 bool pet_is_night(int64_t now);
 
 #ifdef __cplusplus

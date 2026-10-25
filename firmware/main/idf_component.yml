@@ -1,3 +1,5 @@
 dependencies:
-  idf: ">=5.5"
-  waveshare/esp32_s3_touch_amoled_1_75: "3.0.1"
+  idf: '>=5.5'
+  waveshare/esp32_s3_touch_amoled_1_75: 3.0.1
+  joltwallet/littlefs: 1.22.3
+  espressif/button: 4.2.2

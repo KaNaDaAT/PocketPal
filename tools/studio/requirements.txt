@@ -2,3 +2,6 @@ jsonschema==4.26.0
 lz4==4.4.5
 numpy==2.5.3
 pillow==12.3.0
+Flask==3.1.0
+esptool==5.4.0
+littlefs-python==0.15.0

@@ -76,16 +76,19 @@ pet moves between states. Inputs trigger reactions (see Reactions in
 
 | Input | Source | Default |
 |---|---|---|
-| Tap, double tap, stroke, swipes | touch | poked, happy, petted, none |
-| Long press | touch | menu (fixed) |
-| BOOT button | GPIO0 | none, packs can map it |
-| PWR button | AXP2101 through TCA9554 | screen on and off (fixed) |
-| Shake | IMU | dizzy |
+| Tap, double tap, stroke on the pet | touch | poked, happy, petted |
+| Tap off the pet | touch | strolls there (fixed) |
+| Double tap off the pet | touch | zoom to 2x. At 2x any double tap zooms out (fixed) |
+| Swipes | touch | none |
+| Long press | touch | free, for example to carry the pet later |
+| BOOT button | GPIO0 | short press: menu (fixed). Pressed twice: zoom (fixed). Held: none, packs can map it |
+| PWR button | TCA9554 P4, high while pressed | short press: screen on and off (fixed). Held: board off in hardware |
+| Shake | IMU, 4 jolts over 1 g within 0.8 s | dizzy |
 | Loud sound | microphones | startled |
 
 ### Menu
 
-A long press opens the menu. Every level is a list made for the round screen (core/src/menu.c):
+BOOT opens and closes the menu. Every level is a list made for the round screen (core/src/menu.c):
 big items in one column, the current choice highlighted. A list that fits stands still in the
 middle, a longer one becomes a wheel that snaps to the middle and fades toward the edges.
 Tapping outside a list closes the menu, and every submenu ends in Back.
@@ -93,21 +96,64 @@ Tapping outside a list closes the menu, and every submenu ends in Back.
 | Entry | Contains |
 |---|---|
 | Feed | Apple (hunger -20, mood +2), Sandwich (hunger -40, mood +3), Cake (hunger -15, mood +12). A pet with hunger 10 or less refuses, loses a little mood and looks sad |
-| Play | Jump & Run, greyed out until M3 |
+| Play | Jump & Run |
 | Pets | every installed character pack by name |
 | Scenes | None and every installed home scene by name |
+| Zoom in, Zoom out | the same as a double tap off the pet |
 
 Dropdowns were the other option, but on a round screen they open small and close to the edge
 where the circle cuts them off.
 
+### Walking and zoom
+
+- **Walking:** a tap off the pet makes it stroll there along the ground at 70 px per second with
+  its `stroll` animation, mirrored when it heads the other way than `faces`. It stays within
+  the part of the ground the circle shows, 50 px from the edge. Reactions stop it, and a
+  sleeping pet stays put.
+- **Wandering:** every 6 to 16 s an idle pet strolls somewhere new on its own. A pet with mood 60
+  and energy 50 or more scampers there in three of ten trips, at 170 px per second with its
+  `scamper` animation. A hungry or sad pet wanders less, a tired one not at all. A pack without
+  stroll frames never wanders, since it would only glide.
+- **Zoom:** two levels. 1x shows the whole scene. 2x doubles everything and the camera follows
+  the pet, so the ground line stays where it is at 1x. Layers move with their `scroll` factor
+  while the camera follows, so the sky stays still and the ground moves with the pet. The zoom
+  is saved. Ways to zoom: a double tap, the menu's Zoom entry, or BOOT pressed twice.
+- **How it is drawn:** core scales every pet up by the zoom itself, and pixel art pets also by
+  their pack scale, so they stay crisp. At 1x scene images are scaled by LVGL, which cuts the
+  last scaled pixel at the right edge, so repeated tiles overlap by that much. The decode buffers
+  are sized for 2x, about 0.9 MB for the pixel placeholder pet and 1.4 MB for the smooth one.
+- **Zoomed in, the scene is one still picture:** core paints all layers once into a picture
+  twice as large (932 x 466, 0.85 MB) and LVGL only slides it with the camera. Layers then keep
+  still: no parallax, drift or animated layers. Letting LVGL scale every layer on every refresh
+  took 240 to 440 ms per refresh on the board, so taps got lost. Now it takes 20 to 100 ms.
+- **Pinch zoom** would need a second finger, and the CST9217 driver reads only one touch point.
+
 ## Runner
 
-An auto-runner in a horizontal band through the middle of the circle. Full-screen redraws over
-QSPI top out around 40 fps, and a band keeps the game smooth while suiting the round screen.
+Menu, Play, Jump & Run starts it (core/src/runner.c). The pet runs to the right through a band
+across the middle of the circle, from y 70 to 396. Black caps above and below hold the score and
+the hearts. Full-screen redraws over QSPI top out around 40 fps, and only the band redraws while
+running, which keeps the game smooth and suits the round screen.
 
-- Tap to jump, swipe right to dash.
-- Speed ramps up. The character switches from walk to run past a speed threshold.
-- Playing raises mood and costs energy.
+- **Controls:** tap to jump. Holding makes the jump higher, letting go early makes it a hop, and
+  a tap just before landing jumps again on landing. Swipe right to dash: a short burst of speed
+  that smashes crates, and hovers in the air. BOOT pauses (Resume, Quit).
+- **Obstacles:** rocks have to be jumped. Crates can be jumped or dashed through. Stacks of two
+  crates come after 20 s and need a dash. Coins hang over some obstacles and in some gaps.
+- **Speed:** starts at 200 px per second and grows by 4 every second, up to 480. The pet walks
+  below 290 and runs above.
+- **Hearts:** three. A hit costs one, slows the pet down and keeps it safe for 1.5 s while it
+  blinks. Without hearts the run ends, and the menu offers Again and Home.
+- **Score:** a point per 10 px, 10 per coin, 25 per smashed crate. The best score is saved.
+- **Needs:** a run raises mood by 3 plus 6 a minute, at most 15, and costs 8 energy a minute. An
+  exhausted pet (energy 10 or less) refuses and looks tired. A sleeping pet is woken up.
+- **Scene:** the home scene if it allows the runner, else the first runner scene, else plain
+  ground. The scene's ground line goes on the runner's ground line, and layers scroll by their
+  `scroll` factor. Layers that do not repeat wrap around.
+- **Animations:** walk, run, dash, jump (which flows into fall through `next`), fall (in the air
+  after a dash or a hit) and hurt, plus the transitions between them. The runner pins the whole
+  runner group in RAM while it runs.
+- **Obstacles and coins are built-in shapes** for now (see Open questions).
 
 ## Art styles
 
@@ -175,13 +221,16 @@ Partition table for the 16 MB flash:
 | nvs | 24 KB | settings, Wi-Fi credentials, pairing token, pet save |
 | phy_init | 4 KB | RF calibration |
 | factory | 4 MB | firmware |
-| assets | about 11.9 MB | LittleFS with the built-in default pack |
+| assets | about 11.9 MB | LittleFS with packs, written over USB by `studio flash` |
 
 There are no OTA partitions because firmware updates go over USB. Adding OTA later means a new
 partition table, flashed over USB.
 
 User packs live on the microSD card (FAT32, 4 to 32 GB recommended) under `/sdcard/packs/`.
-Without a card only the built-in pack is available.
+Without a card, or with a card that has no packs, the board reads `/assets/packs/` instead.
+`studio flash` builds a LittleFS image of the packs (block size 4096, names up to 64 characters,
+as in `sdkconfig.defaults`) and writes it to the `assets` partition with esptool. That replaces
+every pack in it.
 
 Packs are stored compiled: one manifest plus one binary file per animation or image. A few large
 files read much faster on FAT than many small ones.
@@ -215,7 +264,8 @@ leaves half a pack behind.
 
 ## PC tool (Pal Studio)
 
-Python desktop app. It starts as a CLI and gets a PySide6 GUI once the CLI works.
+A Python CLI, plus an editor that runs as a local web app (`studio.ps1 ui`, Flask) instead of
+the PySide6 GUI planned first.
 
 - Import a folder of PNGs per animation. Krita, Aseprite or any tool that exports PNG frames
   works. Aseprite JSON sheets can come later.
@@ -248,7 +298,9 @@ Before the board arrives:
 
 After it arrives:
 
-5. M4 Bring-up: flash, display, touch, brightness, IMU, battery, microSD.
+5. M4 Bring-up: flash, display, touch, brightness, IMU, battery, microSD. Started: display,
+   touch, packs in flash, BOOT, PWR and shake work, and 2x zoom is fast enough. Still open: RTC
+   time, battery, microSD.
 6. M5 Sync: Wi-Fi setup, pairing, HTTP API, upload from the tool.
 7. M6 Polish: sleep and power saving, sound.
 
@@ -257,7 +309,7 @@ After it arrives:
 - Foods are built in for now. Should they come from packs instead, with their own images and
   effects, maybe per character (a cat eats fish)?
 - Should the pet react to the charger (eat or sleep)? Needs the PMU, so M4 at the earliest.
-- Runner obstacles and collectibles: built-in shapes, or part of scene packs?
+- Runner obstacles and coins are built-in shapes. Should runner scenes bring their own images?
 - Growth stages (baby, adult) inside one character pack?
 - Sounds in packs?
 - Should sync mode turn on automatically while charging?

@@ -81,6 +81,8 @@ ANIMATIONS: dict[str, tuple[str, int, PoseFn]] = {
                                             extra="stars", phase=i / n)),
     "startled": ("home", 6, lambda i, n: Pose(lift=(0, 0.12, 0.18, 0.12, 0.04, 0)[i], sy=(0.85, 1.15, 1.1, 1.05, 0.95, 1)[i],
                                               eyes="wide", extra="bang")),
+    "stroll": ("home", 8, lambda i, n: Pose(lift=0.03 * _hop(2 * i / n), sx=1 + 0.03 * (1 - _hop(2 * i / n)), look=1)),
+    "scamper": ("home", 8, lambda i, n: Pose(lift=0.07 * _hop(2 * i / n), sx=1.05, sy=1 + 0.05 * _hop(2 * i / n), look=1)),
     "walk": ("runner", 8, lambda i, n: Pose(lift=0.03 * _hop(2 * i / n), sx=1 + 0.03 * (1 - _hop(2 * i / n)), look=1)),
     "run": ("runner", 8, lambda i, n: Pose(lift=0.07 * _hop(2 * i / n), sx=1.05, sy=1 + 0.05 * _hop(2 * i / n), look=1)),
     "dash": ("runner", 5, lambda i, n: Pose(sx=1.3, sy=0.8, eyes="wide", look=1, extra="speed", phase=i / n)),
@@ -106,6 +108,8 @@ SETTINGS = {
     "petted": {"fps": 10},
     "dizzy": {"fps": 10},
     "startled": {"fps": 12},
+    "stroll": {"fps": 10, "loop": True, "events": {"1": "step", "5": "step"}},
+    "scamper": {"fps": 16, "loop": True, "events": {"1": "step", "5": "step"}},
     "walk": {"fps": 10, "loop": True, "events": {"1": "step", "5": "step"}},
     "run": {"fps": 16, "loop": True, "events": {"1": "step", "5": "step"}},
     "dash": {"durations_ms": [40, 40, 40, 80, 120], "interruptible": False},
@@ -152,7 +156,7 @@ def generate(out_root: Path, style: str) -> Path:
         meta["scale"] = 3
     meta["animations"] = SETTINGS
     meta["transitions"] = TRANSITIONS
-    meta["reactions"] = {"button": "happy", "swipe_up": "startled"}
+    meta["reactions"] = {"button_hold": "happy", "swipe_up": "startled"}
     (root / "pack.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
     return root
 
@@ -199,7 +203,7 @@ def generate_scene(out_root: Path, style: str) -> Path:
         "layers": [
             {"image": "sky", "scroll": 0},
             {"image": "clouds", "scroll": 0.1, "drift": round(c * 0.015, 1), "y": round(c * 0.08)},
-            {"image": "hills", "scroll": 0.4, "y": ground_top - round(c * 0.3) + round(c * 0.02)},
+            {"image": "hills", "scroll": 0.4, "repeat": True, "y": ground_top - round(c * 0.3) + round(c * 0.02)},
             {"image": "ground", "scroll": 1, "repeat": True, "y": ground_top},
             {"image": "flowers", "scroll": 1, "repeat": True, "y": ground_top - round(c * 0.06), "fps": 3},
         ],
@@ -245,7 +249,8 @@ def _clouds(d: ImageDraw.ImageDraw, w: int, h: int) -> None:
 
 
 def _hills(d: ImageDraw.ImageDraw, w: int, h: int) -> None:
-    points = [(x, h * (0.45 + 0.3 * math.sin(2 * math.pi * x / w * 1.5 + 0.8))) for x in range(0, w + 1, max(1, w // 64))]
+    xs = list(range(0, w, max(1, w // 64))) + [w]
+    points = [(x, h * (0.45 + 0.3 * math.sin(2 * math.pi * x / w * 2 + 0.8))) for x in xs]
     d.polygon([(0, h)] + points + [(w, h)], fill=HILL)
 
 
