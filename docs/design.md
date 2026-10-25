@@ -84,6 +84,7 @@ pet moves between states. Inputs trigger reactions (see Reactions in
 | BOOT button | GPIO0 | short press: menu (fixed). Pressed twice: zoom (fixed). Held: none, packs can map it |
 | PWR button | TCA9554 P4, high while pressed | short press: screen on and off (fixed). Held: board off in hardware |
 | Shake | IMU, 4 jolts over 1 g within 0.8 s | dizzy |
+| Tilt | IMU, sideways | steers in Sky Hop |
 | Loud sound | microphones | startled |
 
 ### Menu
@@ -96,7 +97,7 @@ Tapping outside a list closes the menu, and every submenu ends in Back.
 | Entry | Contains |
 |---|---|
 | Feed | Apple (hunger -20, mood +2), Sandwich (hunger -40, mood +3), Cake (hunger -15, mood +12). A pet with hunger 10 or less refuses, loses a little mood and looks sad |
-| Play | Jump & Run |
+| Play | Jump & Run, Sky Hop |
 | Pets | every installed character pack by name |
 | Scenes | None and every installed home scene by name |
 | Zoom in, Zoom out | the same as a double tap off the pet |
@@ -154,6 +155,23 @@ running, which keeps the game smooth and suits the round screen.
   after a dash or a hit) and hurt, plus the transitions between them. The runner pins the whole
   runner group in RAM while it runs.
 - **Obstacles and coins are built-in shapes** for now (see Open questions).
+
+## Sky Hop
+
+Menu, Play, Sky Hop starts it (core/src/hop.c). A climbing game like Doodle Jump over the whole
+round screen: the pet bounces off platforms by itself, and you steer it.
+
+- **Steering:** tilt the board sideways. However it is held when the game starts counts as
+  level, and 0.4 g of tilt (about 25 degrees) is full speed. Holding a finger left or right of
+  the middle steers too. Leaving one side of the screen comes back on the other.
+- **Platforms:** green ones stand still. Blue ones move from about 250 points on, brown ones
+  crumble after one bounce from about 600 points on, and now and then a spring sends the pet
+  much higher. The gaps grow as the pet climbs, but always stay within one bounce.
+- **Score:** a point per 10 px climbed. Falling off the bottom ends the game, and the menu
+  offers Again and Home. The best score is saved.
+- **Needs** change as in the runner. BOOT pauses.
+- **Animations:** jump on every bounce, flowing into fall, and walk while it waits for the
+  first tap. They are the runner's, so the runner group stays in RAM while it plays.
 
 ## Art styles
 

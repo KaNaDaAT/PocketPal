@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "board_input.h"
 #include "bsp/esp-bsp.h"
 #include "driver/usb_serial_jtag.h"
 #include "driver/usb_serial_jtag_vfs.h"
@@ -61,6 +62,10 @@ static void run(char *line)
     if (!cmd) {
         return;
     }
+    if (strcmp(cmd, "imu") == 0) {
+        board_input_log_imu();
+        return;
+    }
     if (strcmp(cmd, "draw") == 0) {
         draw.on = !arg || strcmp(arg, "off") != 0;
         draw.window = esp_timer_get_time();
@@ -88,7 +93,9 @@ static void run(char *line)
     } else if (strcmp(cmd, "hour") == 0) {
         app_debug_advance(HOUR);
     } else if (strcmp(cmd, "play") == 0) {
-        app_play();
+        app_play(APP_GAME_RUNNER);
+    } else if (strcmp(cmd, "hop") == 0) {
+        app_play(APP_GAME_HOP);
     } else if (strcmp(cmd, "scene") == 0) {
         app_next_scene();
     } else if (strcmp(cmd, "pet") == 0) {
@@ -106,7 +113,7 @@ static void run(char *line)
     if (known) {
         ESP_LOGI(TAG, "ok: %s%s%s", cmd, arg ? " " : "", arg ? arg : "");
     } else {
-        ESP_LOGW(TAG, "commands: zoom 1|2, boot, boot2, hold, pwr, shake, loud, state [NAME], hour, play, scene, pet, draw [off]");
+        ESP_LOGW(TAG, "commands: zoom 1|2, boot, boot2, hold, pwr, shake, loud, state [NAME], hour, play, hop, scene, pet, imu, draw [off]");
     }
 }
 

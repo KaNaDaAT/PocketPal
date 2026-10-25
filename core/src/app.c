@@ -14,6 +14,7 @@
 #include "pocketpal/pet.h"
 #include "pocketpal/player.h"
 #include "pocketpal/scene.h"
+#include "hop.h"
 #include "runner.h"
 
 #define PACKS_MAX 32
@@ -44,8 +45,7 @@
 #define WALK_MIN_PX 8.0f
 #define SAVE_KEY "pet"
 #define SAVE_VERSION 3
-#define RUNNER_KEY "runner"
-#define RUNNER_VERSION 1
+#define BEST_VERSION 1
 
 typedef struct {
     uint32_t version;
@@ -56,10 +56,19 @@ typedef struct {
     int32_t zoom;
 } save_t;
 
+/** A game's best score, saved under the game's key. */
 typedef struct {
     uint32_t version;
     uint32_t best;
-} runner_save_t;
+} best_save_t;
+
+static const struct {
+    const char *name;
+    const char *save_key;
+} GAMES[] = {
+    [APP_GAME_RUNNER] = {"Jump & Run", "runner"},
+    [APP_GAME_HOP] = {"Sky Hop", "hop"},
+};
 
 /* Default reactions, and what each input does to the needs no matter which animation a pack
  * plays for it. Keep the inputs in sync with tools/studio/studio/slots.py. */
@@ -121,10 +130,12 @@ static struct {
     scene_t *scene;
     scene_view_t *scene_view;
     runner_t *runner;
+    hop_t *hop;
+    app_game_t game;
     scene_t *runner_scene; /**< loaded for the runner when the home scene is not a runner scene */
-    bool run_over;
+    bool game_over;
     bool new_best;
-    uint32_t best;
+    uint32_t best[2];
 
     pet_t pet;
     float pet_x; /**< where the pet stands, in world pixels. At zoom 1 the world is the screen */
@@ -170,6 +181,11 @@ static struct {
     lv_timer_t *walk_timer;
     lv_timer_t *wander_timer;
 } app;
+
+static bool in_game(void)
+{
+    return app.runner || app.hop;
+}
 
 static int wrap(int i, int n)
 {
@@ -433,7 +449,7 @@ static bool pack_has(const char *slot, const char *instead)
 static void wander_cb(lv_timer_t *t)
 {
     lv_timer_set_period(t, lv_rand(WANDER_MIN_MS, WANDER_MAX_MS));
-    if (!app.player || app.runner || app.walking || app.reacting || app.debug_hold || app.screen_off ||
+    if (!app.player || in_game() || app.walking || app.reacting || app.debug_hold || app.screen_off ||
         menu_is_open() || !pack_has("stroll", "idle")) {
         return;
     }
@@ -599,16 +615,20 @@ static void menu_feed(void)
 
 static void play_picked(int i)
 {
-    if (i == 0) {
-        app_play();
-    } else if (i == 1) {
+    if (i >= 0 && i < COUNT(GAMES)) {
+        app_play((app_game_t)i);
+    } else if (i == COUNT(GAMES)) {
         menu_main();
     }
 }
 
 static void menu_play(void)
 {
-    const menu_item_t items[] = {{"Jump & Run", app.pack != NULL, false}, {"Back", true, false}};
+    menu_item_t items[COUNT(GAMES) + 1];
+    for (int i = 0; i < COUNT(GAMES); i++) {
+        items[i] = (menu_item_t){GAMES[i].name, app.pack != NULL, false};
+    }
+    items[COUNT(GAMES)] = (menu_item_t){"Back", true, false};
     menu_list_open("Play", items, COUNT(items), play_picked);
 }
 
@@ -672,9 +692,32 @@ static void menu_main(void)
     menu_list_open("Menu", items, COUNT(items), main_picked);
 }
 
-/* The runner covers the home screen, which gives up its player and scene view meanwhile. */
+/* The games cover the home screen, which gives up its player and scene view meanwhile. */
 
-/** Brings the home pet and scene back after a run. */
+static void game_set_paused(bool paused)
+{
+    if (app.runner) {
+        runner_set_paused(app.runner, paused);
+    }
+    if (app.hop) {
+        hop_set_paused(app.hop, paused);
+    }
+}
+
+static void game_result(uint32_t *score, uint32_t *seconds)
+{
+    if (app.runner) {
+        const runner_result_t r = runner_result(app.runner);
+        *score = r.score;
+        *seconds = r.seconds;
+    } else {
+        const hop_result_t r = hop_result(app.hop);
+        *score = r.score;
+        *seconds = r.seconds;
+    }
+}
+
+/** Brings the home pet and scene back after a game. */
 static void home_show(void)
 {
     app.player = player_create(app.stage, app.pack);
@@ -702,25 +745,28 @@ static const scene_t *runner_scene_pick(void)
     return app.runner_scene;
 }
 
-/** Counts a finished or abandoned run toward the needs and the best score. */
-static void run_count(void)
+/** Counts a finished or abandoned game toward the needs and the game's best score. */
+static void game_count(void)
 {
-    const runner_result_t result = runner_result(app.runner);
-    pet_play(&app.pet, result.seconds);
-    app.new_best = result.score > app.best;
+    uint32_t score, seconds;
+    game_result(&score, &seconds);
+    pet_play(&app.pet, seconds);
+    app.new_best = score > app.best[app.game];
     if (app.new_best) {
-        app.best = result.score;
-        const runner_save_t s = {RUNNER_VERSION, app.best};
-        hal_save(RUNNER_KEY, &s, sizeof s);
+        app.best[app.game] = score;
+        const best_save_t s = {BEST_VERSION, score};
+        hal_save(GAMES[app.game].save_key, &s, sizeof s);
     }
     save();
 }
 
-static void run_exit(void)
+static void game_exit(void)
 {
     menu_close();
     runner_delete(app.runner);
     app.runner = NULL;
+    hop_delete(app.hop);
+    app.hop = NULL;
     scene_free(app.runner_scene);
     app.runner_scene = NULL;
     home_show();
@@ -729,50 +775,66 @@ static void run_exit(void)
 static void over_picked(int i)
 {
     if (i == 0) {
-        app.run_over = false;
-        runner_restart(app.runner);
+        app.game_over = false;
+        if (app.runner) {
+            runner_restart(app.runner);
+        } else {
+            hop_restart(app.hop);
+        }
     } else {
-        run_exit();
+        game_exit();
     }
 }
 
 static void over_menu(void)
 {
     char title[48];
-    const unsigned score = runner_result(app.runner).score;
-    snprintf(title, sizeof title, app.new_best ? "New best %u" : "Score %u", score);
+    uint32_t score, seconds;
+    game_result(&score, &seconds);
+    snprintf(title, sizeof title, app.new_best ? "New best %u" : "Score %u", (unsigned)score);
     const menu_item_t items[] = {{"Again", true, false}, {"Home", true, false}};
     menu_list_open(title, items, COUNT(items), over_picked);
 }
 
-static void run_over_cb(runner_t *runner)
+static void game_over(void)
+{
+    app.game_over = true;
+    game_count();
+    over_menu();
+}
+
+static void runner_over_cb(runner_t *runner)
 {
     LV_UNUSED(runner);
-    app.run_over = true;
-    run_count();
-    over_menu();
+    game_over();
+}
+
+static void hop_over_cb(hop_t *hop)
+{
+    LV_UNUSED(hop);
+    game_over();
 }
 
 static void pause_picked(int i)
 {
     if (i == 1) {
-        run_count();
-        run_exit();
+        game_count();
+        game_exit();
     } else {
-        runner_set_paused(app.runner, false);
+        game_set_paused(false);
     }
 }
 
 static void pause_menu(void)
 {
-    runner_set_paused(app.runner, true);
+    game_set_paused(true);
     const menu_item_t items[] = {{"Resume", true, false}, {"Quit", true, false}};
     menu_list_open("Paused", items, COUNT(items), pause_picked);
 }
 
-void app_play(void)
+void app_play(app_game_t game)
 {
-    if (app.runner || !app.pack) {
+    if (in_game() || !app.pack || (int)game < 0 || (int)game >= COUNT(GAMES)) {
         return;
     }
     menu_close();
@@ -787,9 +849,15 @@ void app_play(void)
     app.player = NULL;
     scene_view_delete(app.scene_view);
     app.scene_view = NULL;
-    app.run_over = false;
-    app.runner = runner_create(lv_screen_active(), app.pack, runner_scene_pick(), pet_is_night(now_s()), run_over_cb);
-    if (!app.runner) {
+    app.game = game;
+    app.game_over = false;
+    const bool night = pet_is_night(now_s());
+    if (game == APP_GAME_RUNNER) {
+        app.runner = runner_create(lv_screen_active(), app.pack, runner_scene_pick(), night, runner_over_cb);
+    } else {
+        app.hop = hop_create(lv_screen_active(), app.pack, night, hop_over_cb);
+    }
+    if (!in_game()) {
         scene_free(app.runner_scene);
         app.runner_scene = NULL;
         home_show();
@@ -815,11 +883,11 @@ static void screen_set(bool on)
     lv_obj_set_hidden(app.blackout, on);
     if (!on) {
         menu_close();
-        if (app.runner) {
-            runner_set_paused(app.runner, true);
+        if (in_game()) {
+            game_set_paused(true);
         }
-    } else if (app.runner) {
-        if (app.run_over) {
+    } else if (in_game()) {
+        if (app.game_over) {
             over_menu();
         } else {
             pause_menu();
@@ -1013,10 +1081,11 @@ void app_create(const app_config_t *config)
     char saved_pack[PACK_NAME_MAX];
     char saved_scene[PACK_NAME_MAX];
     restore(saved_pack, saved_scene);
-    runner_save_t runner_save;
-    if (hal_load(RUNNER_KEY, &runner_save, sizeof runner_save) == sizeof runner_save &&
-        runner_save.version == RUNNER_VERSION) {
-        app.best = runner_save.best;
+    for (int i = 0; i < COUNT(GAMES); i++) {
+        best_save_t best;
+        if (hal_load(GAMES[i].save_key, &best, sizeof best) == sizeof best && best.version == BEST_VERSION) {
+            app.best[i] = best.best;
+        }
     }
     app.last_tick = now_s();
     app.last_save = app.last_tick;
@@ -1044,20 +1113,20 @@ void app_input(app_input_t input)
         return;
     }
     if (input == APP_INPUT_BUTTON_DOUBLE) {
-        if (!app.runner) {
+        if (!in_game()) {
             menu_close();
             app_set_zoom(app.zoom == 1 ? 2 : 1);
         }
         return;
     }
-    if (input == APP_INPUT_BUTTON && app.runner) {
+    if (input == APP_INPUT_BUTTON && in_game()) {
         if (!menu_is_open()) {
             pause_menu();
-        } else if (app.run_over) {
-            run_exit();
+        } else if (app.game_over) {
+            game_exit();
         } else {
             menu_close();
-            runner_set_paused(app.runner, false);
+            game_set_paused(false);
         }
         return;
     }
@@ -1074,7 +1143,7 @@ void app_input(app_input_t input)
 
 void app_debug_set_state(const char *state)
 {
-    if (app.runner) {
+    if (in_game()) {
         return;
     }
     app.debug_hold = state != NULL;
@@ -1095,7 +1164,7 @@ void app_debug_step_state(int delta)
 
 void app_debug_step_pack(int delta)
 {
-    if (app.runner) {
+    if (in_game()) {
         return;
     }
     pack_open(app.pack_index + delta);
@@ -1104,7 +1173,7 @@ void app_debug_step_pack(int delta)
 
 void app_next_scene(void)
 {
-    if (app.runner) {
+    if (in_game()) {
         return;
     }
     scene_open(app.scene_index + 1 < app.scene_count ? app.scene_index + 1 : -1);

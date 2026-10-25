@@ -22,10 +22,10 @@ static const char USAGE[] =
     "usage: pocketpal_sim [--storage DIR] [--pack ID] [--scene ID] [--state NAME] [--advance HOURS]\n"
     "                     [--keep auto|all|on_demand] [--form auto|decoded|compressed] [--budget KB]\n"
     "                     [--do MS:ACTION[:ARGS][@board]]... [--snapshot OUT.png [--after MS] [--board]]\n"
-    "actions: tap/double/long/stroke[:X,Y], swipe:up|down|left|right, key:C\n"
+    "actions: tap/double/long/stroke[:X,Y], swipe:up|down|left|right, key:C, tilt:G\n"
     "keys: left/right state, i back to the pet logic, up/down pack, c next scene, f one hour later,\n"
     "      b BOOT (menu), h BOOT held, s shake, n loud sound, p power button, 1 and 2 or the wheel zoom,\n"
-    "      j jump and run\n"
+    "      j jump and run, k sky hop (a, d or the arrows tilt)\n"
     "The Board window has the same buttons. It stays closed with --snapshot unless --board is given,\n"
     "which also saves it as OUT_board.png.\n";
 
@@ -129,7 +129,8 @@ static void keys_handle(void)
         case SDLK_p: app_input(APP_INPUT_POWER); break;
         case SDLK_1: app_set_zoom(1); break;
         case SDLK_2: app_set_zoom(2); break;
-        case SDLK_j: app_play(); break;
+        case SDLK_j: app_play(APP_GAME_RUNNER); break;
+        case SDLK_k: app_play(APP_GAME_HOP); break;
         default: break;
         }
     }

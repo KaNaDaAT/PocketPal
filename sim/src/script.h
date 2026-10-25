@@ -6,7 +6,8 @@
 /**
  * Timed input for testing without a mouse. A spec is MS:ACTION[:ARGS], for example 500:tap:233,300.
  * Actions: tap, double, long and stroke take X,Y (default the center), swipe takes
- * up, down, left or right, and key takes one character such as b, or left, right, up or down.
+ * up, down, left or right, key takes one character such as b, or left, right, up or down, and
+ * tilt holds the board tilted, for example 500:tilt:0.3, until 900:tilt:0.
  * A trailing @board sends the input to the Board window, for example 500:tap:60,40@board.
  * While a script runs, the real mouse is ignored.
  */

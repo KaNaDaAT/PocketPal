@@ -6,7 +6,7 @@
 #include "pocketpal/app.h"
 
 #define WIDTH 230
-#define HEIGHT 520
+#define HEIGHT 560
 #define GAP 12
 #define ROW_H 36
 #define HOUR 3600
@@ -25,6 +25,7 @@ typedef enum {
     ACT_ZOOM_1,
     ACT_ZOOM_2,
     ACT_PLAY,
+    ACT_HOP,
 } action_t;
 
 static void action_cb(lv_event_t *e)
@@ -42,7 +43,8 @@ static void action_cb(lv_event_t *e)
     case ACT_SCENE: app_next_scene(); break;
     case ACT_ZOOM_1: app_set_zoom(1); break;
     case ACT_ZOOM_2: app_set_zoom(2); break;
-    case ACT_PLAY: app_play(); break;
+    case ACT_PLAY: app_play(APP_GAME_RUNNER); break;
+    case ACT_HOP: app_play(APP_GAME_HOP); break;
     }
 }
 
@@ -125,9 +127,10 @@ static void build(lv_obj_t *scr)
     r = row(scr);
     action(r, LV_SYMBOL_LEFT " Pet", ACT_PACK_PREV);
     action(r, "Pet " LV_SYMBOL_RIGHT, ACT_PACK_NEXT);
+    action(row(scr), "Next scene", ACT_SCENE);
     r = row(scr);
-    action(r, "Next scene", ACT_SCENE);
     action(r, "Jump & Run", ACT_PLAY);
+    action(r, "Sky Hop", ACT_HOP);
     r = row(scr);
     action(r, "Zoom 1x", ACT_ZOOM_1);
     action(r, "Zoom 2x", ACT_ZOOM_2);

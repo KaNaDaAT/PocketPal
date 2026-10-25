@@ -1,11 +1,16 @@
 #include "hal_sim.h"
 
+#include <SDL2/SDL.h>
 #include <stdio.h>
 #include <stdlib.h>
 
 #include "pocketpal/hal.h"
 
+#define KEY_TILT_G 0.4f
+
 static char save_dir[512];
+static float tilt_override;
+static bool tilt_set;
 
 void hal_sim_init(const char *storage_dir)
 {
@@ -54,4 +59,24 @@ size_t hal_load(const char *key, void *data, size_t cap)
 void hal_screen_set(bool on)
 {
     (void)on;
+}
+
+void hal_sim_set_tilt(float x)
+{
+    tilt_override = x;
+    tilt_set = x != 0.0f;
+}
+
+/** A or Left tilts left, D or Right tilts right, unless a script set a tilt. */
+bool hal_tilt(float *x)
+{
+    if (tilt_set) {
+        *x = tilt_override;
+        return true;
+    }
+    const Uint8 *keys = SDL_GetKeyboardState(NULL);
+    const bool left = keys[SDL_SCANCODE_A] || keys[SDL_SCANCODE_LEFT];
+    const bool right = keys[SDL_SCANCODE_D] || keys[SDL_SCANCODE_RIGHT];
+    *x = (right ? KEY_TILT_G : 0.0f) - (left ? KEY_TILT_G : 0.0f);
+    return true;
 }

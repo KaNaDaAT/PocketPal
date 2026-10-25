@@ -93,7 +93,7 @@ Build and run from PowerShell:
 
 It plays the packs in `sim\storage\packs`, which `studio.ps1 deploy` fills. Next to the round
 screen a **Board** window has the board's BOOT and PWR buttons (hold BOOT for a long press), the
-two sensors (shake, loud sound) and debug actions (time, states, pets, scenes, Jump & Run).
+two sensors (shake, loud sound) and debug actions (time, states, pets, scenes, both games).
 
 BOOT (B key, or the Board window) opens the menu: Feed (pick a food), Play, Pets and Scenes.
 Click empty ground and the pet strolls there. Double click off the pet, the mouse wheel, or the
@@ -102,6 +102,10 @@ Scenes also change with the Board window's Next scene button or the C key.
 
 Menu, Play, Jump & Run (or the J key) starts the runner. Click to jump, hold for a higher jump,
 drag quickly to the right to dash through crates, and press BOOT to pause.
+
+Menu, Play, Sky Hop (or the K key) starts the climbing game. On the board you tilt it to steer.
+In the simulator A and D or the arrow keys tilt it, and holding the mouse left or right of the
+middle steers as well.
 
 | Input | Does |
 |---|---|
@@ -118,7 +122,8 @@ drag quickly to the right to dash through crates, and press BOOT to pause.
 | I | hand the state back to the pet logic |
 | Up, Down | previous or next pack |
 | C | next scene |
-| J | jump and run |
+| J, K | jump and run, sky hop |
+| A, D | tilt left, right (sky hop) |
 
 Options:
 - `--pack ID`, `--scene ID` (empty for none), `--state NAME`, `--storage DIR`, `--advance HOURS`
@@ -149,5 +154,6 @@ partition. BOOT opens the menu, BOOT pressed twice zooms, a short press on PWR t
 off and on, and shaking the board makes the pet dizzy.
 
 The USB serial port also takes debug commands, one per line: `zoom 1`, `zoom 2`, `boot`,
-`boot2`, `pwr`, `shake`, `state NAME`, `hour`, `play`, `scene`, `pet`, and `draw` (`draw off`),
+`boot2`, `pwr`, `shake`, `state NAME`, `hour`, `play`, `hop`, `scene`, `pet`, `imu` (logs the
+accelerometer for 20 s) and `draw` (`draw off`),
 which logs how long screen refreshes take. Any other line lists them.

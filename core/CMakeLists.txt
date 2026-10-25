@@ -1,6 +1,6 @@
 # Built as an ESP-IDF component for the firmware and as a static library for the simulator.
 set(CORE_SRCS
-    src/app.c src/frames.c src/lz4.c src/manifest.c src/menu.c src/pack.c src/pet.c src/player.c src/runner.c src/scene.c)
+    src/app.c src/frames.c src/hop.c src/lz4.c src/manifest.c src/menu.c src/pack.c src/pet.c src/player.c src/runner.c src/scene.c)
 
 if(ESP_PLATFORM)
     idf_component_register(SRCS ${CORE_SRCS} INCLUDE_DIRS include REQUIRES lvgl__lvgl espressif__cjson)

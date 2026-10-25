@@ -1,3 +1,4 @@
+#include "board_input.h"
 #include "bsp/esp-bsp.h"
 #include "esp_heap_caps.h"
 #include "nvs.h"
@@ -41,4 +42,9 @@ size_t hal_load(const char *key, void *data, size_t cap)
 void hal_screen_set(bool on)
 {
     bsp_display_brightness_set(on ? 100 : 0);
+}
+
+bool hal_tilt(float *x)
+{
+    return board_input_tilt(x);
 }

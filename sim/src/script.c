@@ -2,7 +2,10 @@
 
 #include <SDL2/SDL.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+
+#include "hal_sim.h"
 
 #define STEPS_MAX 256
 #define CENTER 233
@@ -17,7 +20,7 @@
 #define SWIPE_MS 8
 #define SCRIPT_MOUSE 77 /* marks scripted mouse events */
 
-typedef enum { STEP_DOWN, STEP_MOVE, STEP_UP, STEP_KEY } step_kind_t;
+typedef enum { STEP_DOWN, STEP_MOVE, STEP_UP, STEP_KEY, STEP_TILT } step_kind_t;
 
 typedef struct {
     uint32_t at;
@@ -25,6 +28,7 @@ typedef struct {
     int x;
     int y;
     SDL_Keycode key;
+    float tilt;
     bool board;
 } step_t;
 
@@ -58,7 +62,7 @@ static bool push(uint32_t at, step_kind_t kind, int x, int y, SDL_Keycode key)
         steps[i] = steps[i - 1];
         i--;
     }
-    steps[i] = (step_t){at, kind, x, y, key, adding_to_board};
+    steps[i] = (step_t){at, kind, x, y, key, 0.0f, adding_to_board};
     return true;
 }
 
@@ -124,6 +128,18 @@ bool script_add(const char *spec)
     if (!strcmp(action, "swipe")) {
         return swipe(at, args);
     }
+    if (!strcmp(action, "tilt")) {
+        if (!push(at, STEP_TILT, 0, 0, 0)) {
+            return false;
+        }
+        for (int i = step_count - 1; i >= 0; i--) {
+            if (steps[i].kind == STEP_TILT && steps[i].at == at) {
+                steps[i].tilt = strtof(args, NULL);
+                break;
+            }
+        }
+        return true;
+    }
     if (!strcmp(action, "key")) {
         static const struct {
             const char *name;
@@ -177,6 +193,9 @@ void script_run(uint32_t elapsed_ms, uint32_t panel_window, uint32_t board_windo
             e.key.state = SDL_PRESSED;
             e.key.keysym.sym = s->key;
             break;
+        case STEP_TILT:
+            hal_sim_set_tilt(s->tilt);
+            return;
         }
         SDL_PushEvent(&e);
     }

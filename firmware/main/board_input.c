@@ -35,6 +35,15 @@
 #define IMU_AX_L 0x35
 #define IMU_LSB_PER_G 4096.0f
 
+/* Sideways tilt with the screen facing you. The IMU's +x points to the top of the screen, +y to
+ * the right and +z out of the back, so a lower right edge reads negative on y. TILT_FILTER smooths
+ * it, as a share of each new sample. */
+#define TILT_AXIS 1
+#define TILT_SIGN (-1.0f)
+#define TILT_FILTER 0.3f
+#define IMU_LOG_POLLS 1000 /* 20 s */
+#define IMU_LOG_EVERY 12
+
 /* A shake is SHAKE_JOLTS jolts within SHAKE_WINDOW_MS. A jolt is a change of more than SHAKE_JOLT_G
  * between two samples, which a tap on the screen alone does not repeat. */
 #define SHAKE_JOLT_G 1.0f
@@ -59,6 +68,8 @@ static QueueHandle_t inputs;
 static i2c_master_dev_handle_t imu;
 static i2c_master_dev_handle_t expander;
 static int64_t pwr_down_at;
+static volatile float tilt;
+static volatile int imu_log;
 
 static struct {
     float last[3];
@@ -151,6 +162,10 @@ static void imu_poll(void)
     for (int i = 0; i < 3; i++) {
         a[i] = (int16_t)(raw[2 * i] | raw[2 * i + 1] << 8) / IMU_LSB_PER_G;
     }
+    tilt += (TILT_SIGN * a[TILT_AXIS] - tilt) * TILT_FILTER;
+    if (imu_log > 0 && imu_log-- % IMU_LOG_EVERY == 0) {
+        ESP_LOGI(TAG, "accel x %.2f y %.2f z %.2f g, tilt %.2f", a[0], a[1], a[2], tilt);
+    }
     const float dx = a[0] - shake.last[0], dy = a[1] - shake.last[1], dz = a[2] - shake.last[2];
     const bool jolt = shake.primed && sqrtf(dx * dx + dy * dy + dz * dz) > SHAKE_JOLT_G;
     for (int i = 0; i < 3; i++) {
@@ -207,6 +222,17 @@ static void input_task(void *arg)
         imu_poll();
         pwr_poll();
     }
+}
+
+bool board_input_tilt(float *x)
+{
+    *x = tilt;
+    return imu != NULL;
+}
+
+void board_input_log_imu(void)
+{
+    imu_log = IMU_LOG_POLLS;
 }
 
 void board_input_start(void)

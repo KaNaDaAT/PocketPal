@@ -39,8 +39,13 @@ void app_next_scene(void);
 /** 1 shows the whole scene, 2 follows the pet twice as large. A double tap off the pet zooms in, any double tap at 2x out. */
 void app_set_zoom(int32_t zoom);
 
-/** Starts the jump and run, as Menu, Play does. BOOT pauses it. */
-void app_play(void);
+typedef enum {
+    APP_GAME_RUNNER, /**< Jump & Run */
+    APP_GAME_HOP,    /**< Sky Hop, steered by tilting */
+} app_game_t;
+
+/** Starts a game, as Menu, Play does. BOOT pauses it. */
+void app_play(app_game_t game);
 
 /* Development helpers, used by the simulator. Call with the LVGL lock held. */
 

@@ -111,7 +111,8 @@ Slots are the animation names the firmware asks for. Any other name is a helper,
 
 The runner plays walk below its run speed and run above it, dash for a dash, jump on a jump
 (which should flow into fall through `next`), fall when the pet is in the air after a dash or a
-hit, and hurt for a hit.
+hit, and hurt for a hit. Sky Hop uses the same group: jump on every bounce, flowing into fall,
+and walk while it waits to start.
 
 `stroll` is the home screen walk, at home size. The runner's `walk` is a separate, smaller
 animation. Without a stroll animation the pet glides there in its idle animation, and it does

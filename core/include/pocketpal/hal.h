@@ -22,6 +22,9 @@ size_t hal_load(const char *key, void *data, size_t cap);
 /** Turns the panel on or off. The UI keeps running either way. */
 void hal_screen_set(bool on);
 
+/** Sideways tilt in g, positive when the right edge of the screen is lower. False without a sensor. */
+bool hal_tilt(float *x);
+
 #ifdef __cplusplus
 }
 #endif
