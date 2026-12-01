@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import time
+import webbrowser
 from pathlib import Path
 
 from flask import Flask, abort, jsonify, render_template, request, send_file
@@ -17,13 +18,17 @@ from PIL import Image
 from serial.tools import list_ports
 
 from . import compile as compiler
-from . import device, slots
-from .__main__ import BUILD_DIR, REPO, SIM_PACKS, flash_packs
-from .pack import NAME_RE, SCHEMA_PATH, PackError, _natural_key, load
+from . import audio, device, slots
+from . import ppk
+from .__main__ import DEFAULT_DEVICE_URL, _deploy_device, flash_packs
+from .pack import NAME_RE, PackError, _natural_key, load
+from .paths import BUILD_DIR, EXPORTS, HOME, REPO, SIM_EXE, SIM_PACKS, schema_ref
 
 PLACES = (
-    ("Repository", REPO),
-    ("Placeholder packs", REPO / "build" / "packs"),
+    ("Repository" if REPO else "PocketPal folder", HOME),
+    ("My packs", HOME / "Packs"),
+    ("Placeholder packs", BUILD_DIR / "packs"),
+    ("Exports", EXPORTS),
     ("Home", Path.home()),
 )
 TRASH = ".trash"
@@ -59,6 +64,14 @@ def _asset(name: str, frames: list[Path]) -> dict:
     return {"name": name, "frames": len(frames), "size": size}
 
 
+def _sound(name: str, path: Path) -> dict:
+    try:
+        seconds = round(audio.duration(path), 2)
+    except Exception:  # a broken file still shows up, the problems list says why
+        seconds = None
+    return {"name": name, "seconds": seconds}
+
+
 def _report(report: compiler.Report) -> dict:
     return {
         "pack_id": report.pack_id,
@@ -85,7 +98,7 @@ def scan(root: Path) -> dict:
     kind = (meta or {}).get("type")
     animations, images = [], []
     for path in sorted(root.iterdir(), key=lambda p: p.name):
-        if path.name.startswith("."):
+        if path.name.startswith(".") or path.name == audio.FOLDER:
             continue
         if path.is_dir():
             (images if kind == "scene" else animations).append(_asset(path.name, _frames(path)))
@@ -110,6 +123,7 @@ def scan(root: Path) -> dict:
         "text": text,
         "animations": sorted(animations, key=lambda a: a["name"]),
         "images": sorted(images, key=lambda a: a["name"]),
+        "sounds": [_sound(name, path) for name, path in audio.scan(root).items()],
         "problems": problems,
         "warnings": warnings,
     }
@@ -128,13 +142,6 @@ def _captured(fn, *args) -> str:
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
         fn(*args)
     return out.getvalue()
-
-
-def _schema_ref(root: Path) -> str:
-    try:
-        return os.path.relpath(SCHEMA_PATH, root).replace(os.sep, "/")
-    except ValueError:
-        return SCHEMA_PATH.as_uri()  # other drive
 
 
 def create_app() -> Flask:
@@ -156,17 +163,21 @@ def create_app() -> Flask:
     @app.get("/api/state")
     def api_state():
         return jsonify({
-            "repo": str(REPO),
+            "home": str(HOME),
+            "new_packs": str(HOME / "Packs" if (HOME / "Packs").is_dir() else HOME),
+            "device_url": DEFAULT_DEVICE_URL,
+            "has_sim": bool(SIM_EXE),
             "sim_packs": str(SIM_PACKS),
             "slots": {"home": slots.HOME, "runner": slots.RUNNER},
             "fallback": slots.BUILTIN_FALLBACK,
             "inputs": slots.INPUTS,
+            "sound_triggers": slots.SOUND_TRIGGERS,
             "places": [{"label": label, "path": str(path)} for label, path in PLACES if path.is_dir()],
         })
 
     @app.get("/api/browse")
     def api_browse():
-        path = Path(request.args.get("path") or REPO)
+        path = Path(request.args.get("path") or HOME)
         if not path.is_dir():
             raise EditorError(f"{path} is not a folder")
         entries = []
@@ -231,7 +242,7 @@ def create_app() -> Flask:
         if root.exists():
             raise EditorError(f"{root} already exists")
         root.mkdir()
-        meta = {"$schema": _schema_ref(root), "format": 1, "type": kind, "name": name}
+        meta = {"$schema": schema_ref(root), "format": 1, "type": kind, "name": name}
         if kind == "scene":
             meta["layers"] = []
         (root / "pack.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
@@ -275,12 +286,49 @@ def create_app() -> Flask:
             (folder / f"{start + i:04d}.png").write_bytes(raw)
         return jsonify(scan(root))
 
+    @app.get("/api/sound")
+    def api_sound():
+        try:
+            root = _pack_root(request.args.get("path"))
+            name = _name(request.args.get("name"))
+        except EditorError:
+            abort(404)
+        path = root / audio.FOLDER / f"{name}.wav"
+        if not path.is_file():
+            abort(404)
+        return send_file(path, mimetype="audio/wav", max_age=0)
+
+    @app.post("/api/sounds")
+    def api_sounds():
+        """Stores an uploaded WAV as sounds/<name>.wav. A replaced file goes to .trash."""
+        root = _pack_root(request.form.get("path"))
+        name = _name(request.form.get("name"))
+        upload = request.files.get("file")
+        if not upload:
+            raise EditorError("pick a WAV file")
+        raw = upload.read()
+        folder = root / audio.FOLDER
+        folder.mkdir(exist_ok=True)
+        check = folder / f".{name}.upload"
+        check.write_bytes(raw)
+        try:
+            audio.read(check)
+        except audio.AudioError as e:
+            check.unlink()
+            raise EditorError(f"{upload.filename}: {e}".replace(f"{check.name}: ", "")) from None
+        target = folder / f"{name}.wav"
+        if target.exists():
+            _trash(root, target)
+        check.rename(target)
+        return jsonify(scan(root))
+
     @app.post("/api/remove")
     def api_remove():
-        """Moves an animation or image folder into the pack's .trash folder."""
+        """Moves an animation, image or sound into the pack's .trash folder."""
         root = _pack_root(request.json.get("path"))
         name = _name(request.json.get("name"))
-        targets = [p for p in (root / name, root / f"{name}.png") if p.exists()]
+        candidates = [root / audio.FOLDER / f"{name}.wav"] if request.json.get("kind") == "sound" else [root / name, root / f"{name}.png"]
+        targets = [p for p in candidates if p.exists()]
         for p in targets:
             _trash(root, p)
         return jsonify(scan(root))
@@ -299,17 +347,65 @@ def create_app() -> Flask:
         root = _pack_root(request.json.get("path"))
         return jsonify(_report(compiler.build(load(root), SIM_PACKS)))
 
+    @app.post("/api/export")
+    def api_export():
+        """Writes the pack as a .ppk into the exports folder."""
+        root = _pack_root(request.json.get("path"))
+        report, path = ppk.export(load(root), EXPORTS)
+        return jsonify({**_report(report), "out_dir": str(path), "file": str(path)})  # not the temp build folder
+
+    @app.post("/api/upload")
+    def api_upload():
+        """Sends the pack as a .ppk to a board in sync mode."""
+        root = _pack_root(request.json.get("path"))
+        url = (request.json.get("device") or "").strip() or DEFAULT_DEVICE_URL
+        if "://" not in url:
+            url = "http://" + url
+        try:
+            log = _captured(_deploy_device, root, url)
+        except RuntimeError as e:
+            raise EditorError(str(e)) from None
+        return jsonify({"log": log})
+
+    @app.post("/api/open-url")
+    def api_open_url():
+        url = (request.json.get("url") or "").strip()
+        if not url.startswith(("http://", "https://")):
+            url = "http://" + url
+        webbrowser.open(url)
+        return jsonify({})
+
+    @app.post("/api/reveal-file")
+    def api_reveal_file():
+        path = Path(request.json.get("file") or "")
+        if not path.is_file():
+            raise EditorError(f"{path} does not exist")
+        if sys.platform == "win32":
+            subprocess.Popen(["explorer", "/select,", str(path)])
+        else:
+            subprocess.Popen(["xdg-open", str(path.parent)])
+        return jsonify({})
+
     @app.post("/api/flash")
     def api_flash():
-        """Deploys the pack to the simulator, then writes all simulator packs to the board."""
+        """Deploys the pack to the simulator, then puts all simulator packs on the board."""
         root = _pack_root(request.json.get("path"))
         compiler.build(load(root), SIM_PACKS)
         port = request.json.get("port") or None
-        return jsonify({"log": _captured(flash_packs, [], port)})
+        to = request.json.get("to")
+        if to == "card":
+            to = (request.json.get("card") or "").strip()
+            if not to:
+                raise EditorError("name the drive or folder of the SD card, for example E:\\")
+        elif to != "sd":
+            to = "flash"
+        return jsonify({"log": _captured(flash_packs, [], port, None, to)})
 
     @app.post("/api/start-sim")
     def api_start_sim():
-        exe = REPO / "sim" / "build" / "pocketpal_sim.exe"
+        exe = SIM_EXE
+        if not exe:
+            raise EditorError("the simulator comes with the source checkout, not with the exe")
         if not exe.is_file():
             raise EditorError("build the simulator first: sim\\build.ps1")
         env = dict(os.environ, PATH=os.environ.get("MSYS2_ROOT", r"C:\msys64") + r"\ucrt64\bin;" + os.environ["PATH"])

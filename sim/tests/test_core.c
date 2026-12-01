@@ -3,10 +3,15 @@
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
+#include <direct.h>
+#define mkdir(path) _mkdir(path)
 
 #include "../../core/src/frames.h"
 #include "../../core/src/lz4.h"
 #include "pocketpal/pet.h"
+#include "pocketpal/ppk.h"
+#include "pocketpal/sound.h"
 
 static int failures;
 
@@ -109,6 +114,64 @@ static void test_pet_play(void)
     CHECK(!pet_can_play(&pet));
 }
 
+/** Writes a 16-bit mono WAV of `frames` samples of `value`. */
+static void wav_write(const char *path, int16_t value, uint32_t frames)
+{
+    FILE *f = fopen(path, "wb");
+    const uint32_t bytes = frames * 2, rate = SOUND_RATE, byte_rate = SOUND_RATE * 2;
+    const uint32_t riff = 36 + bytes, fmt = 16;
+    const uint16_t pcm = 1, mono = 1, align = 2, bits = 16;
+    fwrite("RIFF", 1, 4, f);
+    fwrite(&riff, 4, 1, f);
+    fwrite("WAVEfmt ", 1, 8, f);
+    fwrite(&fmt, 4, 1, f);
+    fwrite(&pcm, 2, 1, f);
+    fwrite(&mono, 2, 1, f);
+    fwrite(&rate, 4, 1, f);
+    fwrite(&byte_rate, 4, 1, f);
+    fwrite(&align, 2, 1, f);
+    fwrite(&bits, 2, 1, f);
+    fwrite("data", 1, 4, f);
+    fwrite(&bytes, 4, 1, f);
+    for (uint32_t i = 0; i < frames; i++) {
+        fwrite(&value, 2, 1, f);
+    }
+    fclose(f);
+}
+
+static void test_sound(void)
+{
+    char dir[] = "sound_test_pack";
+    mkdir(dir);
+    mkdir("sound_test_pack/snd");
+    FILE *m = fopen("sound_test_pack/manifest.json", "w");
+    fputs("{\"sounds\": {\"jump\": \"boing\", \"music\": \"tune\"}}", m);
+    fclose(m);
+    wav_write("sound_test_pack/snd/boing.wav", 1000, 100);
+    wav_write("sound_test_pack/snd/tune.wav", 200, 50);
+
+    sound_bank_t *bank = sound_bank_load(dir);
+    CHECK(bank != NULL);
+    sound_set_banks(bank, NULL);
+    CHECK(sound_play("jump"));
+    CHECK(!sound_play("coin"));
+    sound_music("music");
+    int16_t out[120];
+    sound_mix(out, 120);
+    CHECK(out[0] == 1000 + 200 * 160 / 256);
+    CHECK(out[99] == 1000 + 200 * 160 / 256);
+    CHECK(out[100] == 200 * 160 / 256); /* the effect ended, the music looped on */
+    sound_music(NULL);
+    sound_mix(out, 10);
+    CHECK(out[0] == 0);
+    sound_bank_free(bank);
+    remove("sound_test_pack/snd/boing.wav");
+    remove("sound_test_pack/snd/tune.wav");
+    remove("sound_test_pack/manifest.json");
+    rmdir("sound_test_pack/snd");
+    rmdir(dir);
+}
+
 static void test_upscale(void)
 {
     /* 2x1 RGB565A8: colors 0x1111 and 0x2222, then alphas 10 and 20 */
@@ -138,6 +201,129 @@ static void test_upscale(void)
     CHECK(((uint8_t *)mirrored)[4] == 20 && ((uint8_t *)mirrored)[5] == 10);
 }
 
+typedef struct {
+    const char *name;
+    const char *data;
+} zip_entry_t;
+
+static uint32_t test_crc32(const uint8_t *p, size_t n)
+{
+    uint32_t crc = 0xFFFFFFFFu;
+    while (n--) {
+        crc ^= *p++;
+        for (int k = 0; k < 8; k++) {
+            crc = crc & 1 ? 0xEDB88320u ^ (crc >> 1) : crc >> 1;
+        }
+    }
+    return ~crc;
+}
+
+static void put16(FILE *f, uint32_t v)
+{
+    fputc((int)(v & 0xFF), f);
+    fputc((int)(v >> 8 & 0xFF), f);
+}
+
+static void put32(FILE *f, uint32_t v)
+{
+    put16(f, v & 0xFFFF);
+    put16(f, v >> 16);
+}
+
+/** Writes a stored zip, as the studio does, with `bad_crc` breaking the checksum of the last entry. */
+static void zip_write(const char *path, const zip_entry_t *entries, int count, bool bad_crc)
+{
+    FILE *f = fopen(path, "wb");
+    for (int i = 0; i < count; i++) {
+        const size_t len = strlen(entries[i].data);
+        const uint32_t crc = test_crc32((const uint8_t *)entries[i].data, len) ^ (bad_crc && i == count - 1);
+        put32(f, 0x04034b50u);
+        put16(f, 20);
+        put16(f, 0);
+        put16(f, 0);
+        put32(f, 0);
+        put32(f, crc);
+        put32(f, (uint32_t)len);
+        put32(f, (uint32_t)len);
+        put16(f, (uint32_t)strlen(entries[i].name));
+        put16(f, 0);
+        fputs(entries[i].name, f);
+        fwrite(entries[i].data, 1, len, f);
+    }
+    put32(f, 0x06054b50u);
+    fclose(f);
+}
+
+static bool file_has(const char *path, const char *text)
+{
+    char buf[256] = "";
+    FILE *f = fopen(path, "rb");
+    if (!f) {
+        return false;
+    }
+    const size_t n = fread(buf, 1, sizeof buf - 1, f);
+    fclose(f);
+    buf[n] = '\0';
+    return strcmp(buf, text) == 0;
+}
+
+static void test_ppk(void)
+{
+    const char *manifest = "{\"format\":1,\"type\":\"scene\",\"id\":\"meadow\",\"name\":\"Meadow\",\"use\":[\"home\"]}";
+    const zip_entry_t good[] = {{"manifest.json", manifest}, {"img/", ""}, {"img/sky.bin", "sky v2"}};
+    mkdir("ppk_test");
+    mkdir("ppk_test/packs");
+    mkdir("ppk_test/packs/meadow");
+    mkdir("ppk_test/packs/meadow/img");
+    FILE *old = fopen("ppk_test/packs/meadow/img/old.bin", "wb");
+    fclose(old);
+
+    char id[32], err[96];
+    zip_write("ppk_test/meadow.ppk", good, 3, false);
+    CHECK(ppk_install("ppk_test/meadow.ppk", "ppk_test/packs", "ppk_test/staging", id, sizeof id, err, sizeof err));
+    CHECK(strcmp(id, "meadow") == 0);
+    CHECK(file_has("ppk_test/packs/meadow/img/sky.bin", "sky v2"));
+    CHECK(!file_has("ppk_test/packs/meadow/img/old.bin", "")); /* replaced, not merged */
+    CHECK(access("ppk_test/staging", 0) != 0);
+
+    const zip_entry_t escape[] = {{"manifest.json", manifest}, {"../evil.bin", "x"}};
+    zip_write("ppk_test/escape.ppk", escape, 2, false);
+    CHECK(!ppk_install("ppk_test/escape.ppk", "ppk_test/packs", "ppk_test/staging", id, sizeof id, err, sizeof err));
+    CHECK(strstr(err, "unsafe") != NULL);
+    CHECK(access("ppk_test/evil.bin", 0) != 0);
+
+    const zip_entry_t other[] = {{"manifest.json", manifest}, {"img/sky.bin", "sky v3"}};
+    zip_write("ppk_test/damaged.ppk", other, 2, true);
+    CHECK(!ppk_install("ppk_test/damaged.ppk", "ppk_test/packs", "ppk_test/staging", id, sizeof id, err, sizeof err));
+    CHECK(file_has("ppk_test/packs/meadow/img/sky.bin", "sky v2")); /* the installed pack stays */
+
+    const zip_entry_t no_id[] = {{"manifest.json", "{\"type\":\"scene\",\"name\":\"X\"}"}};
+    zip_write("ppk_test/no_id.ppk", no_id, 1, false);
+    CHECK(!ppk_install("ppk_test/no_id.ppk", "ppk_test/packs", "ppk_test/staging", id, sizeof id, err, sizeof err));
+
+    zip_write("ppk_test/packs/meadow.ppk", other, 2, false);
+    zip_write("ppk_test/packs/broken.ppk", other, 2, true);
+    CHECK(ppk_install_all("ppk_test/packs", "ppk_test/staging") == 1);
+    CHECK(file_has("ppk_test/packs/meadow/img/sky.bin", "sky v3"));
+    CHECK(access("ppk_test/packs/meadow.ppk", 0) != 0);
+    CHECK(access("ppk_test/packs/broken.ppk", 0) != 0);
+    CHECK(access("ppk_test/packs/broken.ppk.bad", 0) == 0);
+
+    remove("ppk_test/packs/broken.ppk.bad");
+    remove("ppk_test/packs/meadow/img/sky.bin");
+    remove("ppk_test/packs/meadow/manifest.json");
+    rmdir("ppk_test/packs/meadow/img");
+    rmdir("ppk_test/packs/meadow");
+    rmdir("ppk_test/packs");
+    const char *const ppks[] = {"meadow", "escape", "damaged", "no_id"};
+    for (size_t i = 0; i < sizeof ppks / sizeof ppks[0]; i++) {
+        char path[64];
+        snprintf(path, sizeof path, "ppk_test/%s.ppk", ppks[i]);
+        remove(path);
+    }
+    rmdir("ppk_test");
+}
+
 int main(void)
 {
     test_lz4();
@@ -146,6 +332,8 @@ int main(void)
     test_pet_night();
     test_pet_long_gap();
     test_pet_play();
+    test_sound();
+    test_ppk();
     if (failures) {
         fprintf(stderr, "%d check(s) failed\n", failures);
         return 1;

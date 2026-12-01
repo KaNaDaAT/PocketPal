@@ -10,10 +10,10 @@ from pathlib import Path
 from jsonschema import Draft202012Validator
 from PIL import Image
 
-from . import slots
+from . import audio, slots
 
 FORMAT = 1
-SCHEMA_PATH = Path(__file__).resolve().parent.parent / "schema" / "pack.schema.json"
+from .paths import SCHEMA_PATH  # noqa: E402,F401  (re-exported)
 NAME_RE = re.compile(r"^[a-z0-9_]{1,31}$")
 
 
@@ -40,6 +40,7 @@ class SourcePack:
     animations: dict[str, Animation]
     warnings: list[str] = field(default_factory=list)
     images: dict[str, Animation] = field(default_factory=dict)
+    sounds: dict[str, Path] = field(default_factory=dict)
 
     @property
     def id(self) -> str:
@@ -75,7 +76,7 @@ def load(root: Path) -> SourcePack:
     if "id" not in meta and not NAME_RE.fullmatch(root.name):
         raise PackError([f"folder name {root.name!r} is not a valid id, set \"id\" in pack.json"])
 
-    pack = SourcePack(root, meta, {})
+    pack = SourcePack(root, meta, {}, sounds=audio.scan(root))
     if pack.type == "scene":
         _scan_images(pack, problems)
         if not problems:
@@ -84,9 +85,31 @@ def load(root: Path) -> SourcePack:
         _scan_frames(pack, problems)
         if not problems:
             _check(pack, problems)
+    _check_sounds(pack, problems)
     if problems:
         raise PackError(problems)
     return pack
+
+
+def _check_sounds(pack: SourcePack, problems: list[str]) -> None:
+    triggers = pack.meta.get("sounds", {})
+    events = {e for a in pack.animations.values() for e in a.settings.get("events", {}).values()}
+    known = set(pack.animations) | set(slots.ALL) | events | set(slots.SOUND_TRIGGERS)
+    for trigger, name in triggers.items():
+        if name not in pack.sounds:
+            problems.append(f"sounds.{trigger}: {audio.FOLDER}/{name}.wav does not exist")
+            continue
+        if trigger not in known:
+            pack.warnings.append(f"sounds.{trigger}: no animation, event or game trigger has this name")
+        try:
+            seconds = audio.duration(pack.sounds[name])
+        except Exception as e:  # wave raises several unrelated types for broken files
+            problems.append(f"{audio.FOLDER}/{name}.wav: not a PCM WAV file ({e})")
+            continue
+        if not trigger.startswith(audio.MUSIC_PREFIX) and seconds > audio.LONG_EFFECT_S:
+            pack.warnings.append(f"sounds.{trigger}: {seconds:.1f} s is long for an effect, effects stay in RAM")
+    for name in sorted(set(pack.sounds) - set(triggers.values())):
+        pack.warnings.append(f"{audio.FOLDER}/{name}.wav: no trigger plays it")
 
 
 CHARACTER_ONLY = ("animations", "transitions", "reactions", "anchor", "hitbox", "load", "faces")
@@ -147,6 +170,8 @@ def _scan_frames(pack: SourcePack, problems: list[str]) -> None:
     settings = pack.meta.get("animations", {})
     for folder in sorted(p for p in pack.root.iterdir() if p.is_dir() and not p.name.startswith(".")):
         name = folder.name
+        if name == audio.FOLDER:
+            continue
         if not _valid_name(name, f"{name}/", problems):
             continue
         frames = _folder_frames(folder, problems)
@@ -161,6 +186,8 @@ def _scan_frames(pack: SourcePack, problems: list[str]) -> None:
 def _scan_images(pack: SourcePack, problems: list[str]) -> None:
     """Scene images: <name>.png, or a <name>/ folder of frames for an animated layer."""
     for path in sorted(p for p in pack.root.iterdir() if not p.name.startswith(".")):
+        if path.name == audio.FOLDER:
+            continue
         if path.is_dir():
             name, frames = path.name, _folder_frames(path, problems)
         elif path.suffix.lower() == ".png":

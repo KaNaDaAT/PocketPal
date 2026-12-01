@@ -19,6 +19,8 @@
           <button data-cmd="save" data-needs="pack">Save<kbd>Ctrl+S</kbd></button>
           <button data-cmd="reload" data-needs="pack">Reload from disk</button>
           <button data-cmd="reveal" data-needs="pack">Show in Explorer</button>
+          <div class="sep"></div>
+          <button data-cmd="export" data-needs="pack">Export .ppk...</button>
         </div>
       </div>
       <div class="menu">
@@ -28,6 +30,7 @@
           <button data-cmd="import-frames" data-needs="asset">Replace frames of selection...</button>
           <button data-cmd="append-frames" data-needs="asset">Add frames to selection...</button>
           <button data-cmd="remove-asset" data-needs="asset">Move selection to trash</button>
+          <button data-cmd="add-sound" data-needs="pack">Add sound...</button>
           <div class="sep"></div>
           <button data-cmd="select-pack" data-needs="pack">Pack settings</button>
           <button data-cmd="validate" data-needs="pack">Validate</button>
@@ -44,8 +47,9 @@
       <div class="menu">
         <button class="menu-button">Board</button>
         <div class="menu-list">
-          <button data-cmd="flash" data-needs="pack">Flash over USB...</button>
-          <button disabled title="The firmware does not join Wi-Fi yet">Upload over Wi-Fi</button>
+          <button data-cmd="flash" data-needs="pack">Put packs on the board over USB...</button>
+          <button data-cmd="upload" data-needs="pack">Upload over Wi-Fi...</button>
+          <button data-cmd="device-page">Open the board page</button>
         </div>
       </div>
     </nav>

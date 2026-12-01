@@ -7,6 +7,7 @@
 
 #include "pocketpal/hal.h"
 #include "pocketpal/player.h"
+#include "pocketpal/sound.h"
 
 #define TICK_MS 15
 #define MAX_STEP_MS 50
@@ -97,6 +98,14 @@ struct hop {
     uint32_t score_shown;
 };
 
+/** The pet's animations and events play the pack's sounds of the same name. */
+static void sound_cb(player_t *player, const char *event, void *user)
+{
+    LV_UNUSED(player);
+    LV_UNUSED(user);
+    sound_play(event);
+}
+
 static uint32_t points(const hop_t *h)
 {
     return h->phase == READY ? 0 : (uint32_t)((h->start_y - h->top_y) / POINT_PX);
@@ -168,6 +177,9 @@ static void bounce(hop_t *h, platform_t *p, float left, float right)
     const float spring_x = p->x + p->w / 2.0f - SPRING_W / 2.0f;
     const bool spring = p->has_spring && right >= spring_x && left <= spring_x + SPRING_W;
     h->vy = -(spring ? SPRING_SPEED : BOUNCE_SPEED);
+    if (spring) {
+        sound_play("spring");
+    }
     h->y = p->y;
     if (p->kind == CRUMBLE) {
         p->active = false;
@@ -250,6 +262,7 @@ static void step(hop_t *h, uint32_t ms)
     if (h->phase == PLAYING) {
         spawn(h);
         if (h->y - h->cam > h->h + FALL_OUT_PX) {
+            sound_play("game_over");
             h->phase = OVER;
             h->over_at = h->now;
         }
@@ -396,6 +409,7 @@ hop_t *hop_create(lv_obj_t *parent, pack_t *pack, bool night, hop_over_cb_t on_o
         lv_obj_set_hidden(p->obj, true);
     }
     h->player = player_create(h->root, pack);
+    player_set_callbacks(h->player, NULL, sound_cb, NULL);
     hint_create(h);
     h->score = label_create(h->root, &lv_font_montserrat_24);
     lv_obj_align(h->score, LV_ALIGN_TOP_MID, 0, 24);

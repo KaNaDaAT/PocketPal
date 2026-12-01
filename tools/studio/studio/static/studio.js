@@ -130,6 +130,9 @@ function logReport(verb, report) {
 const isScene = () => S.pack?.type === 'scene';
 const assets = () => (isScene() ? S.pack.images : S.pack?.animations) || [];
 const assetByName = (name) => assets().find((a) => a.name === name);
+const soundByName = (name) => (S.pack?.sounds || []).find((s) => s.name === name);
+const soundUrl = (name) => `/api/sound?path=${encodeURIComponent(S.pack.path)}&name=${encodeURIComponent(name)}&v=${S.version}`;
+const soundTriggers = (name) => Object.entries(S.meta?.sounds || {}).filter(([, file]) => file === name).map(([t]) => t);
 const animNames = () => (S.pack?.animations || []).filter((a) => a.frames).map((a) => a.name);
 const frameUrl = (path, name, i) =>
   `/api/frame?path=${encodeURIComponent(path)}&name=${encodeURIComponent(name)}&i=${i}&v=${S.version}`;
@@ -153,7 +156,8 @@ function setPack(scan, keepSelection) {
   S.boxes = {};
   S.sceneImages = {};
   reportProblems(scan);
-  const keep = keepSelection && S.sel && (S.sel.kind !== 'anim' && S.sel.kind !== 'image' || assetByName(S.sel.name)
+  const keep = keepSelection && S.sel && (S.sel.kind === 'sound' ? !!soundByName(S.sel.name)
+    : S.sel.kind !== 'anim' && S.sel.kind !== 'image' || assetByName(S.sel.name)
     || (S.sel.kind === 'anim' && slotNames().includes(S.sel.name)));
   renderAll();
   select(keep ? S.sel : defaultSelection());
@@ -279,10 +283,18 @@ function renderAll() {
   $('#scroll-control').hidden = !isScene() && !S.bg;
 }
 
+/** Tells the desktop window (desktop.py) about unsaved changes, so closing it can ask first. */
+function reportDirty() {
+  if (S.reportedDirty === S.dirty) return;
+  S.reportedDirty = S.dirty;
+  window.pywebview?.api?.set_dirty(S.dirty);
+}
+
 function renderTitle() {
   const name = S.meta?.name || S.pack?.id;
   $('#pack-title').textContent = S.pack ? `${name}  (${S.pack.type || 'unknown type'})` : 'No pack open';
   $('#dirty').hidden = !S.dirty;
+  reportDirty();
   document.title = S.pack ? `${S.dirty ? '* ' : ''}${name} - Pal Studio` : 'Pal Studio';
   const hasAsset = (S.sel?.kind === 'anim' || S.sel?.kind === 'image') && !!assetByName(S.sel.name);
   for (const b of $$('[data-needs]')) {
@@ -337,6 +349,7 @@ function renderAssets() {
     for (const img of S.pack.images.filter((i) => shown(i.name))) {
       list.append(assetRow(img, {kind: 'image', name: img.name}, `${img.size?.join('x') || ''}${img.frames > 1 ? `, ${img.frames} frames` : ''}`));
     }
+    renderSoundRows(list, shown, group);
     return;
   }
   $('#assets-title').textContent = 'Animations';
@@ -354,6 +367,21 @@ function renderAssets() {
   const helpers = S.pack.animations.filter((a) => !used.has(a.name) && shown(a.name));
   if (helpers.length) group('Helpers');
   for (const a of helpers) list.append(assetRow(a, {kind: 'anim', name: a.name}, a.frames ? describeAnim(a.name, a) : 'no frames'));
+  renderSoundRows(list, shown, group);
+}
+
+function renderSoundRows(list, shown, group) {
+  group('Sounds');
+  const sounds = (S.pack.sounds || []).filter((s) => shown(s.name));
+  if (!sounds.length) list.append(el('div', {class: 'group', text: 'none yet, Pack, Add sound'}));
+  for (const s of sounds) {
+    const triggers = soundTriggers(s.name);
+    const active = S.sel?.kind === 'sound' && S.sel.name === s.name;
+    list.append(el('div', {class: `asset${active ? ' active' : ''}`, onclick: () => select({kind: 'sound', name: s.name})},
+      el('div', {class: 'thumb sound-thumb', text: 'snd'}),
+      el('div', {class: 'label'}, s.name, el('span', {class: 'sub', text: `${s.seconds ?? '?'} s, ${triggers.length ? `plays on ${triggers.join(', ')}` : 'not used'}`})),
+      el('span', {class: 'count', text: ''})));
+  }
 }
 
 function describeAnim(name, a) {
@@ -718,7 +746,8 @@ function renderInspector() {
     return;
   }
   const kind = S.sel?.kind;
-  if (kind === 'anim') box.append(...animInspector(S.sel.name));
+  if (kind === 'sound') box.append(...soundInspector(S.sel.name));
+  else if (kind === 'anim') box.append(...animInspector(S.sel.name));
   else if (kind === 'image') box.append(...imageInspector(S.sel.name));
   else if (isScene()) box.append(...sceneInspector());
   else box.append(...characterInspector());
@@ -809,7 +838,13 @@ function animInspector(name) {
     field('Loop', checkInput(s.loop, (v) => { editAnim(name, 'loop', v || undefined); renderInspector(); renderAssets(); })),
     field('Interruptible', checkInput(s.interruptible !== false, (v) => editAnim(name, 'interruptible', v ? undefined : false))),
     s.loop ? null : field('Next', selectInput(s.next || '', animOptions('nothing (pet logic decides)'), (v) => { editAnim(name, 'next', v || undefined); renderAssets(); })),
-    field('Fallback', selectInput(s.fallback || '', animOptions(isSlot ? `built in (${S.config.fallback[name] || 'idle'})` : 'none'), (v) => editAnim(name, 'fallback', v || undefined))));
+    field('Fallback', selectInput(s.fallback || '', animOptions(isSlot ? `built in (${S.config.fallback[name] || 'idle'})` : 'none'), (v) => editAnim(name, 'fallback', v || undefined))),
+    field('Sound', selectInput(S.meta.sounds?.[name] || '', [['', 'none'], ...(S.pack.sounds || []).map((x) => [x.name, x.name])], (v) => {
+      S.meta.sounds ??= {};
+      setKey(S.meta.sounds, name, v || undefined);
+      if (!Object.keys(S.meta.sounds).length) delete S.meta.sounds;
+      changed({assets: true});
+    })));
   const home = !S.config.slots.runner.includes(name);
   return [head, home ? triggerSection(name) : null, timing, s.loop ? randomSection(name, s) : null, eventSection(name, s, count),
     section('Feet and hitbox',
@@ -836,6 +871,86 @@ function triggerSection(name) {
         changed({inspector: true});
       }), el('span', {text: label}));
     }));
+}
+
+/** A sound: listen to it, and tick the triggers that play it. */
+function soundInspector(name) {
+  const sound = soundByName(name);
+  const m = S.meta;
+  const events = new Set(Object.values(m.animations || {}).flatMap((a) => Object.values(a.events || {})));
+  const groups = [
+    ['Game and music', S.config.sound_triggers],
+    ['Animations, when they start', [...new Set([...slotNames(), ...animNames()])].filter((n) => !isScene())],
+    ['Events', [...events]],
+  ];
+  const tick = (trigger) => {
+    const current = m.sounds?.[trigger];
+    const label = current && current !== name ? `${trigger}  (now ${current})` : trigger;
+    return el('label', {class: 'field check-field'}, checkInput(current === name, (on) => {
+      m.sounds ??= {};
+      setKey(m.sounds, trigger, on ? name : undefined);
+      if (!Object.keys(m.sounds).length) delete m.sounds;
+      changed({inspector: true, assets: true});
+    }), el('span', {text: label}));
+  };
+  return [
+    section(name,
+      el('p', {class: 'hint', text: `${sound?.seconds ?? '?'} s. The board plays it as 16-bit mono at 16 kHz, Build converts it.`}),
+      el('audio', {controls: true, src: soundUrl(name), style: 'width: 100%'}),
+      el('div', {class: 'row'},
+        el('button', {text: 'Replace...', onclick: () => soundDialog(name)}),
+        el('button', {class: 'danger', text: 'Move to trash', onclick: () => removeSound(name)}))),
+    section('Plays on',
+      el('p', {class: 'hint', text: 'Triggers that start with music loop. music plays at home while the pet is awake, music_game in the games.'}),
+      groups.filter(([, list]) => list.length).map(([title, list]) => [el('div', {class: 'group', text: title}), list.map(tick)])),
+  ];
+}
+
+async function soundDialog(prefill) {
+  if (!S.pack) return;
+  const name = el('input', {type: 'text', value: typeof prefill === 'string' ? prefill : '', placeholder: 'jump'});
+  const file = el('input', {type: 'file', accept: '.wav,audio/wav'});
+  await dialog({
+    title: typeof prefill === 'string' ? `Replace ${prefill}` : 'Add sound',
+    body: [
+      el('p', {text: 'A WAV file. Any rate, mono or stereo, Build converts it for the board. Then pick what plays it under Plays on.'}),
+      field('Name', name),
+      field('File', file),
+    ],
+    actions: [{label: 'Cancel', value: null}, {label: 'Add', primary: true, run: async () => {
+      if (!file.files.length) { log('Pick a WAV file', 'bad'); return false; }
+      const form = new FormData();
+      form.append('path', S.pack.path);
+      form.append('name', name.value.trim());
+      form.append('file', file.files[0], file.files[0].name);
+      try {
+        const meta = S.meta;
+        const dirty = S.dirty;
+        setPack(await call('POST', '/api/sounds', form, true), true);
+        if (dirty) { S.meta = meta; changed({inspector: true}); }
+        await select({kind: 'sound', name: name.value.trim()});
+        log(`Sound ${name.value.trim()} stored`, 'ok');
+        return true;
+      } catch (e) {
+        logError(e);
+        return false;
+      }
+    }}],
+  });
+}
+
+async function removeSound(name) {
+  const ok = await dialog({
+    title: `Move ${name} to trash`,
+    body: [el('p', {text: `sounds/${name}.wav moves to the .trash folder inside the pack. Triggers that play it stay until you untick them.`})],
+    actions: [{label: 'Cancel', value: false}, {label: 'Move to trash', danger: true, value: true}],
+  });
+  if (!ok) return;
+  try {
+    setPack(await post('/api/remove', {path: S.pack.path, name, kind: 'sound'}), false);
+  } catch (e) {
+    logError(e);
+  }
 }
 
 function randomSection(name, s) {
@@ -1053,7 +1168,7 @@ async function openDialog() {
 
 async function newPackDialog() {
   if (!(await confirmDiscard())) return;
-  const parent = el('input', {type: 'text', value: S.pack ? S.pack.path.replace(/[\\/][^\\/]+$/, '') : S.config.repo});
+  const parent = el('input', {type: 'text', value: S.pack ? S.pack.path.replace(/[\\/][^\\/]+$/, '') : S.config.new_packs});
   const id = el('input', {type: 'text', placeholder: 'my_cat'});
   const name = el('input', {type: 'text', placeholder: 'My cat'});
   const type = selectInput('character', [['character', 'character (a pet)'], ['scene', 'scene (a background)']], () => {});
@@ -1187,19 +1302,69 @@ async function flashDialog() {
   const port = selectInput(ports[0]?.device || '', ports.length
     ? ports.map((p) => [p.device, `${p.device}  ${p.board ? '(board)' : p.description}`])
     : [['', 'no serial port found']], () => {});
+  const card = el('input', {type: 'text', placeholder: 'E:\\', value: (() => { try { return localStorage.getItem('palstudio.card') || ''; } catch { return ''; } })()});
+  const cardField = field('Card drive', card);
+  const portField = field('Port', port);
+  const target = selectInput('sd', [['sd', 'SD card in the board, over USB'], ['flash', 'internal flash, over USB'],
+    ['card', 'SD card in this PC (card reader)']], (v) => {
+    cardField.hidden = v !== 'card';
+    portField.hidden = v === 'card';
+  });
+  cardField.hidden = true;
   const go = await dialog({
-    title: 'Flash to the board over USB',
+    title: 'Put packs on the board over USB',
     body: [
-      el('p', {text: `Deploys ${S.pack.id} to the simulator, then writes every pack in the simulator to the board. Packs already on the board are replaced. Takes about a minute, and the board restarts.`}),
-      field('Port', port),
+      el('p', {text: `Deploys ${S.pack.id} to the simulator, then puts every pack in the simulator on the board.`}),
+      el('p', {text: 'SD card in the board: adds or updates them and keeps other packs on the card, the board reloads by itself. Internal flash: replaces every pack in the flash, and the board restarts. SD card in this PC: copies them into its packs folder, then put the card back in the board. Packs on the card win over the same pack in the flash.'}),
+      field('Install to', target),
+      cardField,
+      portField,
     ],
-    actions: [{label: 'Cancel', value: false}, {label: 'Flash', primary: true, value: true, disabled: !ports.length}],
+    actions: [{label: 'Cancel', value: false}, {label: 'Install', primary: true, value: true}],
   });
   if (!go) return;
   try {
-    const result = await busy('Flashing the board...', () => post('/api/flash', {path: S.pack.path, port: port.value}));
+    try { localStorage.setItem('palstudio.card', card.value.trim()); } catch { /* storage off */ }
+    log(`Installing ${S.pack.id} and the simulator's packs. Over USB this takes about 10 s per pack.`);
+    const result = await busy('Putting packs on the board...', () => post('/api/flash', {path: S.pack.path, port: port.value, to: target.value, card: card.value}));
     for (const line of result.log.split('\n').filter((l) => l.trim() && !/^Writing at|^\s*$/.test(l))) log(line);
-    log('Board flashed. It restarts with the new packs.', 'ok');
+    log({sd: 'Packs are on the SD card, the board reloaded them.', card: 'Packs are on the card. Put it back in the board and restart it.',
+      flash: 'Board flashed. It restarts with the new packs.'}[target.value], 'ok');
+  } catch (e) {
+    logError(e);
+  }
+}
+
+async function exportPack() {
+  if (!(await saveIfDirty())) return;
+  try {
+    const result = await busy('Exporting...', () => post('/api/export', {path: S.pack.path}));
+    logReport('Exported', result);
+    log(`Wrote ${result.file}. Copy it into packs/ on the SD card, or upload it on the board page.`, 'ok');
+    post('/api/reveal-file', {file: result.file}).catch(() => {});
+  } catch (e) {
+    logError(e);
+  }
+}
+
+const deviceUrl = () => { try { return localStorage.getItem('palstudio.device') || S.config.device_url; } catch { return S.config.device_url; } };
+
+async function uploadDialog() {
+  if (!(await saveIfDirty())) return;
+  const address = el('input', {type: 'text', value: deviceUrl()});
+  const go = await dialog({
+    title: 'Upload over Wi-Fi',
+    body: [
+      el('p', {text: 'On the board, open Menu, Sync. Join the Wi-Fi it shows with this PC, then upload. The board installs the pack and reloads.'}),
+      field('Board address', address),
+    ],
+    actions: [{label: 'Cancel', value: false}, {label: 'Upload', primary: true, value: true}],
+  });
+  if (!go) return;
+  try { localStorage.setItem('palstudio.device', address.value.trim()); } catch { /* storage off */ }
+  try {
+    const result = await busy(`Uploading ${S.pack.id}...`, () => post('/api/upload', {path: S.pack.path, device: address.value}));
+    for (const line of result.log.split('\n').filter((l) => l.trim())) log(line, /^deployed/.test(line) ? 'ok' : '');
   } catch (e) {
     logError(e);
   }
@@ -1221,6 +1386,7 @@ const COMMANDS = {
   'import-frames': () => framesDialog('replace'),
   'append-frames': () => framesDialog('append'),
   'remove-asset': removeAsset,
+  'add-sound': () => soundDialog(),
   'select-pack': () => select({kind: 'pack'}),
   validate: async () => {
     if (!(await saveIfDirty())) return;
@@ -1242,6 +1408,9 @@ const COMMANDS = {
     try { log(`Simulator started (pid ${(await post('/api/start-sim', {})).pid})`, 'ok'); } catch (e) { logError(e); }
   },
   flash: flashDialog,
+  export: exportPack,
+  upload: uploadDialog,
+  'device-page': () => post('/api/open-url', {url: deviceUrl()}).catch(logError),
 };
 
 function run(command) {
@@ -1323,6 +1492,8 @@ function wire() {
   });
   new ResizeObserver(fitScreen).observe($('#stage'));
   document.addEventListener('keydown', (e) => {
+    const ctrlR = (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'r';
+    if (ctrlR || (e.key === 'F5' && !$('#modal').hidden)) { e.preventDefault(); return; } /* never reload the editor */
     if (!$('#modal').hidden) return;
     const typing = e.target.matches('input, textarea, select');
     const key = e.key.toLowerCase();
@@ -1353,6 +1524,7 @@ async function start() {
     logError(e);
     return;
   }
+  for (const b of $$('[data-cmd="start-sim"]')) b.hidden = !S.config.has_sim;
   renderAll();
   renderRecent();
   fitScreen();

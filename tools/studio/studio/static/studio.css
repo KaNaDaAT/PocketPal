@@ -164,6 +164,7 @@ kbd { margin-left: auto; padding-left: 24px; color: var(--faint); font: 11px var
 }
 .asset .label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .asset .sub { display: block; font-size: 11px; color: var(--faint); }
+.asset .sound-thumb { display: grid; place-items: center; font-size: 10px; color: var(--accent); }
 .asset.missing .label { color: var(--faint); font-style: italic; }
 .asset .count { font-size: 11px; color: var(--muted); }
 

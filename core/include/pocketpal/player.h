@@ -14,7 +14,7 @@ typedef struct player player_t;
 
 /** A non-looping animation of `state` ended and nothing follows. The last frame stays up. */
 typedef void (*player_done_cb_t)(player_t *player, const char *state, void *user);
-/** A frame with an event (for example "step") came up. */
+/** A frame with an event (for example "step") came up. Also called with an animation's name when it starts. */
 typedef void (*player_event_cb_t)(player_t *player, const char *event, void *user);
 
 /** Starts in the idle state. The pack must outlive the player. */

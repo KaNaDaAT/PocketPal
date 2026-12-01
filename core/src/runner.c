@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "pocketpal/player.h"
+#include "pocketpal/sound.h"
 
 #define BAND_TOP 70
 #define BAND_H 326
@@ -137,6 +138,14 @@ static bool dashing(const runner_t *r)
     return r->now < r->dash_until;
 }
 
+/** The pet's animations and events play the pack's sounds of the same name. */
+static void sound_cb(player_t *player, const char *event, void *user)
+{
+    LV_UNUSED(player);
+    LV_UNUSED(user);
+    sound_play(event);
+}
+
 static void show_state(runner_t *r, const char *state)
 {
     snprintf(r->shown, sizeof r->shown, "%s", state);
@@ -199,6 +208,7 @@ static void hurt(runner_t *r)
     r->dash_until = 0;
     r->speed = LV_MAX(START_SPEED, r->speed * HIT_SLOWDOWN);
     if (r->hearts_left <= 0) {
+        sound_play("game_over");
         r->phase = OVER;
         r->over_at = r->now;
         r->speed = 0.0f;
@@ -310,6 +320,7 @@ static void collide(runner_t *r)
             ob->active = false;
             lv_obj_set_hidden(ob->obj, true);
             r->bonus += CRATE_POINTS;
+            sound_play("crate");
         } else if (r->now >= r->safe_until) {
             hurt(r);
             return;
@@ -323,6 +334,7 @@ static void collide(runner_t *r)
             c->active = false;
             lv_obj_set_hidden(c->obj, true);
             r->bonus += COIN_POINTS;
+            sound_play("coin");
         }
     }
 }
@@ -571,6 +583,7 @@ runner_t *runner_create(lv_obj_t *parent, pack_t *pack, const scene_t *scene, bo
         lv_obj_set_hidden(ob->obj, true);
     }
     r->player = player_create(r->band, pack);
+    player_set_callbacks(r->player, NULL, sound_cb, NULL);
     player_set_view(r->player, 1, pack->faces_left);
     hint_create(r);
 

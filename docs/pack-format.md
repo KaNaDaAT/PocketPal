@@ -200,6 +200,33 @@ default, and `null` turns a default off.
   RAM and the pixels stay crisp to the edge. (LVGL's own scaling would cut off the last scaled
   pixels at the right and bottom edges.)
 
+## Sounds
+
+Both pack types can have sounds: WAV files in a `sounds/` folder, and a `sounds` field that says
+what plays them.
+
+```json
+"sounds": {
+  "jump": "boing",
+  "step": "tap",
+  "hurt": "ko",
+  "coin": "ding",
+  "music_game": "chase"
+}
+```
+
+- **Keys are triggers:** an animation name (the sound plays when the animation starts), an event
+  name from `events` (plays on that frame), or a game trigger: `coin`, `crate`, `spring`,
+  `game_over`, `menu`.
+- **Triggers starting with `music` loop as music:** `music` at home while the pet is awake,
+  `music_game` in the games. Usually the scene brings `music` and the pet `music_game`.
+- **Values are file names** in `sounds/` without `.wav`. One file can serve several triggers.
+- **Any PCM WAV works,** 8 to 32 bit, mono or stereo, any rate. The tool converts it to 16-bit
+  mono at 16 kHz. Effects stay in RAM, so keep them short (the tool warns above 3 s). Music
+  streams from storage and can be long.
+- **The pet's pack is asked first,** then the scene's, so a pet can bring its own music.
+- In the editor, a sound's "Plays on" ticks triggers, and an animation's Sound field picks its sound.
+
 ## Scene pack
 
 ```json
@@ -278,6 +305,7 @@ It warns when:
   manifest.json      every default resolved
   anim/<name>.bin    frames of one animation
   img/<name>.bin     scene layers
+  snd/<name>.wav     sounds, 16-bit mono at 16 kHz
 ```
 
 `manifest.json` holds everything from `pack.json` with defaults filled in, so the device does no
@@ -314,3 +342,17 @@ time. A frame with no opaque pixels has w and h 0 and no data.
 A compiled scene has `img/<name>.bin` files in the same format, one per image, and its manifest
 lists `images` (frame count, size and byte sizes per image) and `layers` (image, night image,
 scroll, drift, repeat, y, `durations_ms` and loop, in scene pixels after `resize`).
+
+## .ppk file
+
+One compiled pack in one file, for the SD card, the board page and sharing. `studio export` and
+File, Export .ppk write it.
+
+- A zip archive of the compiled folder above, with `manifest.json` as the first entry.
+- Every file is stored without compression and with its sizes in the local header (no data
+  descriptor), so the board unpacks it in one pass without reading the central directory. The
+  `.bin` files are LZ4 already.
+- Names use letters, digits, `_`, `-`, `.` and `/` only. The board rejects absolute names and
+  `..`, checks each file's CRC-32, and takes the pack id from the manifest.
+- A `.ppk` in `packs/` on the SD card is installed at start and then deleted. One that fails is
+  renamed to `.ppk.bad`.

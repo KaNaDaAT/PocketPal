@@ -5,12 +5,12 @@
 #include "lvgl.h"
 
 #define LIST_W 300
-#define LIST_H 310 /* five items stand still, more become a wheel */
+#define LIST_H 320 /* four items stand still, more become a wheel */
 #define ITEM_W 260
-#define ITEM_H 52
+#define ITEM_H 56 /* a comfortable finger target */
 #define GAP 10
-#define FADE_PX 150
-#define FADE_OPA 180
+#define FADE_PX 160
+#define FADE_OPA 120
 #define ACCENT 0x7FD1AE
 
 static lv_obj_t *menu;
@@ -127,8 +127,11 @@ void menu_list_open(const char *title, const menu_item_t *items, int count, menu
         }
     }
     if (wheel) {
+        /* The focused item in the middle, but no empty space above the first item or below the last. */
+        const int32_t pad = (LIST_H - ITEM_H) / 2;
+        const int32_t y = LV_MAX(pad, LV_MIN(focus * (ITEM_H + GAP), content - (LIST_H + ITEM_H) / 2));
         lv_obj_update_layout(list);
-        lv_obj_scroll_to_y(list, focus * (ITEM_H + GAP), LV_ANIM_OFF);
+        lv_obj_scroll_to_y(list, y, LV_ANIM_OFF);
         lv_obj_send_event(list, LV_EVENT_SCROLL, NULL);
     }
 }

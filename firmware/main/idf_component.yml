@@ -1,5 +1,8 @@
 dependencies:
   idf: '>=5.5'
-  waveshare/esp32_s3_touch_amoled_1_75: 3.0.1
+  # A copy of version 3.0.1 with one change, see firmware/components/README.md
+  waveshare/esp32_s3_touch_amoled_1_75:
+    version: 3.0.1
+    override_path: ../components/esp32_s3_touch_amoled_1_75
   joltwallet/littlefs: 1.22.3
   espressif/button: 4.2.2

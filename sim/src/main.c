@@ -21,7 +21,7 @@
 static const char USAGE[] =
     "usage: pocketpal_sim [--storage DIR] [--pack ID] [--scene ID] [--state NAME] [--advance HOURS]\n"
     "                     [--keep auto|all|on_demand] [--form auto|decoded|compressed] [--budget KB]\n"
-    "                     [--do MS:ACTION[:ARGS][@board]]... [--snapshot OUT.png [--after MS] [--board]]\n"
+    "                     [--do MS:ACTION[:ARGS][@board]]... [--snapshot OUT.png [--after MS] [--board]] [--mute]\n"
     "actions: tap/double/long/stroke[:X,Y], swipe:up|down|left|right, key:C, tilt:G\n"
     "keys: left/right state, i back to the pet logic, up/down pack, c next scene, f one hour later,\n"
     "      b BOOT (menu), h BOOT held, s shake, n loud sound, p power button, 1 and 2 or the wheel zoom,\n"
@@ -189,6 +189,8 @@ int main(int argc, char **argv)
             snapshot_ms = (uint32_t)strtoul(argv[++i], NULL, 10);
         } else if (!strcmp(argv[i], "--board")) {
             show_board = true;
+        } else if (!strcmp(argv[i], "--mute")) {
+            hal_sim_mute();
         } else {
             fputs(USAGE, stderr);
             return 2;
@@ -212,7 +214,7 @@ int main(int argc, char **argv)
 
     hal_sim_init(storage);
     app_create(&(app_config_t){
-        .storage_dir = storage, .pack_id = pack, .scene_id = scene, .pack_options = options, .debug = true});
+        .storage_dir = storage, .pack_id = pack, .scene_id = scene, .pack_options = options, .debug = true, .version = "simulator"});
     if (advance_hours) {
         app_debug_advance((int64_t)advance_hours * HOUR);
     }

@@ -13,7 +13,9 @@
 #include "pocketpal/pack.h"
 #include "pocketpal/pet.h"
 #include "pocketpal/player.h"
+#include "pocketpal/ppk.h"
 #include "pocketpal/scene.h"
+#include "pocketpal/sound.h"
 #include "hop.h"
 #include "runner.h"
 
@@ -46,6 +48,10 @@
 #define SAVE_KEY "pet"
 #define SAVE_VERSION 3
 #define BEST_VERSION 1
+#define SOUND_KEY "sound"
+#define SOUND_VERSION 1
+#define VOLUME_STEP 10
+#define ROOTS_MAX 2
 
 typedef struct {
     uint32_t version;
@@ -55,6 +61,12 @@ typedef struct {
     char scene[PACK_NAME_MAX];
     int32_t zoom;
 } save_t;
+
+typedef struct {
+    uint32_t version;
+    int32_t volume;
+    bool music;
+} sound_save_t;
 
 /** A game's best score, saved under the game's key. */
 typedef struct {
@@ -110,11 +122,15 @@ static const char *const SLOTS[] = {
 /** An installed pack: folder id and display name. */
 typedef struct {
     char id[PACK_NAME_MAX];
+    uint8_t root; /**< which storage folder it is in */
     char name[48];
 } entry_t;
 
 static struct {
-    char storage[PATH_LEN];
+    char roots[ROOTS_MAX][PATH_LEN]; /**< folders holding packs/, the first one wins */
+    int root_count;
+    sound_bank_t *pet_sounds;
+    sound_bank_t *scene_sounds;
     pack_options_t pack_options;
     entry_t packs[PACKS_MAX];
     int pack_count;
@@ -177,6 +193,11 @@ static struct {
     lv_obj_t *message;
     lv_obj_t *status;
     lv_obj_t *blackout;
+    lv_obj_t *sync;      /**< the sync screen, while it is open */
+    lv_obj_t *sync_note;
+    bool sync_on;        /**< the platform started Wi-Fi for it */
+    lv_obj_t *about;     /**< the About screen, while it is open */
+    char version[32];
     lv_timer_t *tap_timer;
     lv_timer_t *walk_timer;
     lv_timer_t *wander_timer;
@@ -202,46 +223,66 @@ static int entry_cmp(const void *a, const void *b)
     return strcmp(((const entry_t *)a)->id, ((const entry_t *)b)->id);
 }
 
-static void entry_set(entry_t *e, const char *id, size_t len, const char *name)
+static int find_entry(const entry_t *entries, int count, const char *id);
+
+/** Adds a pack to a list, unless one with that id came from an earlier storage folder. */
+static void entry_add(entry_t *entries, int *count, const char *id, size_t len, const char *name, int root)
 {
+    if (*count == PACKS_MAX || find_entry(entries, *count, id) >= 0) {
+        return;
+    }
+    entry_t *e = &entries[(*count)++];
     memcpy(e->id, id, len + 1);
     snprintf(e->name, sizeof e->name, "%s", name[0] ? name : id);
+    e->root = (uint8_t)root;
 }
 
-/** Lists the packs/<id> folders with a manifest, sorted by id, as characters and home scenes. */
+static bool entry_path(const entry_t *e, char *path, size_t cap)
+{
+    return snprintf(path, cap, "%s/packs/%s", app.roots[e->root], e->id) < (int)cap;
+}
+
+/** Lists the packs/<id> folders with a manifest in every storage folder, sorted by id. */
 static void packs_scan(void)
 {
-    char dir_path[PATH_LEN];
     app.pack_count = 0;
     app.scene_count = 0;
     app.runner_scene_count = 0;
-    DIR *dir = NULL;
-    if (snprintf(dir_path, sizeof dir_path, "%s/packs", app.storage) >= (int)sizeof dir_path ||
-        !(dir = opendir(dir_path))) {
-        return;
-    }
-    struct dirent *e;
-    while ((e = readdir(dir))) {
-        char pack_dir[PATH_LEN];
-        pack_info_t info;
-        const size_t len = strlen(e->d_name);
-        if (e->d_name[0] == '.' || len >= PACK_NAME_MAX ||
-            snprintf(pack_dir, sizeof pack_dir, "%s/%s", dir_path, e->d_name) >= (int)sizeof pack_dir ||
-            !pack_peek(pack_dir, &info)) {
+    for (int root = 0; root < app.root_count; root++) {
+        char dir_path[PATH_LEN];
+        char staging[PATH_LEN];
+        DIR *dir = NULL;
+        if (snprintf(dir_path, sizeof dir_path, "%s/packs", app.roots[root]) >= (int)sizeof dir_path ||
+            snprintf(staging, sizeof staging, "%s/" PPK_STAGING, app.roots[root]) >= (int)sizeof staging) {
             continue;
         }
-        if (strcmp(info.type, "character") == 0 && app.pack_count < PACKS_MAX) {
-            entry_set(&app.packs[app.pack_count++], e->d_name, len, info.name);
-        } else if (strcmp(info.type, "scene") == 0) {
-            if (info.home && app.scene_count < PACKS_MAX) {
-                entry_set(&app.scenes[app.scene_count++], e->d_name, len, info.name);
+        ppk_install_all(dir_path, staging);
+        if (!(dir = opendir(dir_path))) {
+            continue;
+        }
+        struct dirent *e;
+        while ((e = readdir(dir))) {
+            char pack_dir[PATH_LEN];
+            pack_info_t info;
+            const size_t len = strlen(e->d_name);
+            if (e->d_name[0] == '.' || len >= PACK_NAME_MAX ||
+                snprintf(pack_dir, sizeof pack_dir, "%s/%s", dir_path, e->d_name) >= (int)sizeof pack_dir ||
+                !pack_peek(pack_dir, &info)) {
+                continue;
             }
-            if (info.runner && app.runner_scene_count < PACKS_MAX) {
-                entry_set(&app.runner_scenes[app.runner_scene_count++], e->d_name, len, info.name);
+            if (strcmp(info.type, "character") == 0) {
+                entry_add(app.packs, &app.pack_count, e->d_name, len, info.name, root);
+            } else if (strcmp(info.type, "scene") == 0) {
+                if (info.home) {
+                    entry_add(app.scenes, &app.scene_count, e->d_name, len, info.name, root);
+                }
+                if (info.runner) {
+                    entry_add(app.runner_scenes, &app.runner_scene_count, e->d_name, len, info.name, root);
+                }
             }
         }
+        closedir(dir);
     }
-    closedir(dir);
     qsort(app.packs, app.pack_count, sizeof app.packs[0], entry_cmp);
     qsort(app.scenes, app.scene_count, sizeof app.scenes[0], entry_cmp);
     qsort(app.runner_scenes, app.runner_scene_count, sizeof app.runner_scenes[0], entry_cmp);
@@ -365,12 +406,15 @@ static void scene_open(int index)
     app.scene_view = NULL;
     scene_free(app.scene);
     app.scene = NULL;
+    sound_bank_free(app.scene_sounds);
+    app.scene_sounds = NULL;
     app.scene_index = -1;
     char path[PATH_LEN];
-    if (index >= 0 && index < app.scene_count &&
-        snprintf(path, sizeof path, "%s/packs/%s", app.storage, app.scenes[index].id) < (int)sizeof path) {
+    if (index >= 0 && index < app.scene_count && entry_path(&app.scenes[index], path, sizeof path)) {
         app.scene = scene_load(path);
+        app.scene_sounds = app.scene ? sound_bank_load(path) : NULL;
     }
+    sound_set_banks(app.pet_sounds, app.scene_sounds);
     if (app.scene) {
         app.scene_index = index;
         app.scene_view = scene_view_create(app.backdrop, app.scene);
@@ -434,6 +478,14 @@ static void walk_to(float x, bool run)
     lv_timer_resume(app.walk_timer);
     view_update();
     status_update();
+}
+
+/** Animations and their frame events play the pack's sound of the same name, if it has one. */
+static void on_event(player_t *player, const char *event, void *user)
+{
+    LV_UNUSED(player);
+    LV_UNUSED(user);
+    sound_play(event);
 }
 
 /** True if the pack has its own frames for `slot`, not a fallback to `instead`. */
@@ -548,6 +600,9 @@ static void pack_open(int index)
     app.player = NULL;
     pack_free(app.pack);
     app.pack = NULL;
+    sound_bank_free(app.pet_sounds);
+    app.pet_sounds = NULL;
+    sound_set_banks(NULL, app.scene_sounds);
     app.reacting = false;
     if (!app.pack_count) {
         lv_label_set_text(app.message, "No packs installed");
@@ -558,8 +613,10 @@ static void pack_open(int index)
 
     app.pack_index = wrap(index, app.pack_count);
     char path[PATH_LEN];
-    if (snprintf(path, sizeof path, "%s/packs/%s", app.storage, app.packs[app.pack_index].id) < (int)sizeof path) {
+    if (entry_path(&app.packs[app.pack_index], path, sizeof path)) {
         app.pack = pack_load(path, &app.pack_options);
+        app.pet_sounds = app.pack ? sound_bank_load(path) : NULL;
+        sound_set_banks(app.pet_sounds, app.scene_sounds);
     }
     if (!app.pack) {
         lv_label_set_text_fmt(app.message, "Cannot load %s", app.packs[app.pack_index].name);
@@ -569,7 +626,7 @@ static void pack_open(int index)
     }
     lv_obj_set_hidden(app.message, true);
     app.player = player_create(app.stage, app.pack);
-    player_set_callbacks(app.player, on_done, NULL, NULL);
+    player_set_callbacks(app.player, on_done, on_event, NULL);
     walk_stop();
     view_update();
     base_update();
@@ -579,6 +636,10 @@ static void pack_open(int index)
 /* The menu: a main list, and one list per entry, each ending in Back. */
 
 static void menu_main(void);
+static void sync_open(void);
+static void about_open(void);
+static lv_obj_t *label_create(lv_obj_t *parent, const lv_font_t *font);
+static lv_obj_t *fill_create(lv_obj_t *parent);
 
 /** Fills `items` with `count` labels from `entries` and a Back item. Returns the item count. */
 static int entry_items(menu_item_t *items, const entry_t *entries, int count, int selected)
@@ -668,6 +729,44 @@ static void menu_scenes(void)
     menu_list_open("Scenes", items, count, scenes_picked);
 }
 
+static void sound_save(void)
+{
+    const sound_save_t s = {SOUND_VERSION, sound_volume(), sound_music_on()};
+    hal_save(SOUND_KEY, &s, sizeof s);
+}
+
+static void music_update(void);
+static void menu_sound(void);
+
+static void sound_picked(int i)
+{
+    switch (i) {
+    case 0: sound_set_volume(sound_volume() + VOLUME_STEP); break;
+    case 1: sound_set_volume(sound_volume() - VOLUME_STEP); break;
+    case 2:
+        sound_set_music_on(!sound_music_on());
+        music_update();
+        break;
+    case 3: menu_main(); return;
+    default: return;
+    }
+    sound_save();
+    menu_sound();
+}
+
+static void menu_sound(void)
+{
+    char title[24];
+    snprintf(title, sizeof title, "Volume %d%%", sound_volume());
+    const menu_item_t items[] = {
+        {"Louder", sound_volume() < 100, false},
+        {"Quieter", sound_volume() > 0, false},
+        {sound_music_on() ? "Music off" : "Music on", true, false},
+        {"Back", true, false},
+    };
+    menu_list_open(title, items, COUNT(items), sound_picked);
+}
+
 static void main_picked(int i)
 {
     switch (i) {
@@ -676,6 +775,9 @@ static void main_picked(int i)
     case 2: menu_pets(); break;
     case 3: menu_scenes(); break;
     case 4: app_set_zoom(app.zoom == 1 ? 2 : 1); break;
+    case 5: menu_sound(); break;
+    case 6: sync_open(); break;
+    case 7: about_open(); break;
     default: break;
     }
 }
@@ -688,8 +790,119 @@ static void menu_main(void)
         {"Pets", app.pack_count > 0, false},
         {"Scenes", true, false},
         {app.zoom == 1 ? "Zoom in" : "Zoom out", app.player != NULL, false},
+        {"Sound", true, false},
+        {"Sync", true, false},
+        {"About", true, false},
     };
     menu_list_open("Menu", items, COUNT(items), main_picked);
+}
+
+/* Sync: the platform opens a Wi-Fi hotspot with an upload page while this screen is open. */
+
+static void sync_pause(bool paused)
+{
+    if (app.player) {
+        player_set_paused(app.player, paused);
+    }
+    scene_view_set_paused(app.scene_view, paused);
+}
+
+static void sync_close(void)
+{
+    if (app.sync_on) {
+        hal_sync_stop();
+    }
+    lv_obj_delete(app.sync);
+    app.sync = NULL;
+    app.sync_note = NULL;
+    app.sync_on = false;
+    sync_pause(false);
+    music_update();
+}
+
+static void sync_open(void)
+{
+    menu_close();
+    app.sync = fill_create(lv_layer_top());
+    lv_obj_set_style_bg_color(app.sync, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(app.sync, LV_OPA_COVER, 0);
+    lv_obj_set_clickable(app.sync, true); /* keeps touches away from the pet */
+    lv_obj_t *text = label_create(app.sync, &lv_font_montserrat_24);
+    app.sync_note = label_create(app.sync, &lv_font_montserrat_14);
+    lv_obj_align(app.sync_note, LV_ALIGN_BOTTOM_MID, 0, -70);
+    lv_label_set_text(app.sync_note, "");
+    hal_sync_t info = {0};
+    app.sync_on = hal_sync_start(&info);
+    if (app.sync_on) {
+        lv_label_set_text_fmt(text, "Join Wi-Fi\n%s\nPassword %s\n\nThen open\n%s\n\nBOOT to stop", info.network,
+                              info.password, info.address);
+    } else {
+        lv_label_set_text(text, "No Wi-Fi on this device\n\nBOOT to go back");
+    }
+    lv_obj_center(text);
+    lv_obj_move_foreground(app.blackout);
+    sync_pause(true);
+    music_update();
+}
+
+/* About: the firmware version and a QR code that leads to the latest release. */
+
+#define RELEASES_URL "https://github.com/KaNaDaAT/PocketPal/releases/latest"
+#define QR_PX 190
+#define QR_QUIET_PX 10 /* the white margin scanners need around the code */
+
+static void about_close(void)
+{
+    lv_obj_delete(app.about);
+    app.about = NULL;
+}
+
+static void about_clicked_cb(lv_event_t *e)
+{
+    LV_UNUSED(e);
+    about_close();
+}
+
+static void about_open(void)
+{
+    menu_close();
+    app.about = fill_create(lv_layer_top());
+    lv_obj_set_style_bg_color(app.about, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(app.about, LV_OPA_COVER, 0);
+    lv_obj_set_clickable(app.about, true);
+    lv_obj_add_event_cb(app.about, about_clicked_cb, LV_EVENT_CLICKED, NULL);
+
+    lv_obj_t *title = label_create(app.about, &lv_font_montserrat_24);
+    lv_label_set_text_fmt(title, "PocketPal\n%s", app.version[0] ? app.version : "");
+    lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 42);
+
+    lv_obj_t *qr = lv_qrcode_create(app.about);
+    lv_qrcode_set_size(qr, QR_PX);
+    lv_qrcode_set_dark_color(qr, lv_color_black());
+    lv_qrcode_set_light_color(qr, lv_color_white());
+    lv_obj_set_style_border_color(qr, lv_color_white(), 0);
+    lv_obj_set_style_border_width(qr, QR_QUIET_PX, 0);
+    lv_qrcode_update(qr, RELEASES_URL, strlen(RELEASES_URL));
+    lv_obj_align(qr, LV_ALIGN_CENTER, 0, 14);
+
+    lv_obj_t *hint = label_create(app.about, &lv_font_montserrat_14);
+    lv_label_set_text(hint, "Scan for the latest release\nTap to close");
+    lv_obj_align(hint, LV_ALIGN_BOTTOM_MID, 0, -46);
+    lv_obj_move_foreground(app.blackout);
+}
+
+void app_sync(void)
+{
+    if (!app.sync && !in_game()) {
+        sync_open();
+    }
+}
+
+void app_sync_note(const char *text)
+{
+    if (app.sync_note) {
+        lv_label_set_text(app.sync_note, text);
+    }
 }
 
 /* The games cover the home screen, which gives up its player and scene view meanwhile. */
@@ -721,7 +934,7 @@ static void game_result(uint32_t *score, uint32_t *seconds)
 static void home_show(void)
 {
     app.player = player_create(app.stage, app.pack);
-    player_set_callbacks(app.player, on_done, NULL, NULL);
+    player_set_callbacks(app.player, on_done, on_event, NULL);
     if (app.scene) {
         app.scene_view = scene_view_create(app.backdrop, app.scene);
         scene_view_set_night(app.scene_view, pet_is_night(now_s()));
@@ -738,8 +951,7 @@ static const scene_t *runner_scene_pick(void)
         return app.scene;
     }
     char path[PATH_LEN];
-    if (app.runner_scene_count &&
-        snprintf(path, sizeof path, "%s/packs/%s", app.storage, app.runner_scenes[0].id) < (int)sizeof path) {
+    if (app.runner_scene_count && entry_path(&app.runner_scenes[0], path, sizeof path)) {
         app.runner_scene = scene_load(path);
     }
     return app.runner_scene;
@@ -867,6 +1079,9 @@ void app_play(app_game_t game)
 /** Freezes the home pet and scene while a menu covers them, so the menu stays quick to draw. */
 static void menu_hook(bool open)
 {
+    if (open) {
+        sound_play("menu");
+    }
     if (open && app.walking) {
         walk_stop();
         base_update();
@@ -999,6 +1214,18 @@ static void touch_cb(lv_event_t *e)
     }
 }
 
+/** Home music while the pet is awake, game music in a game, none with the screen off. */
+static void music_update(void)
+{
+    if (app.screen_off || app.sync) { /* music streams from pack files, which sync may replace */
+        sound_music(NULL);
+    } else if (in_game()) {
+        sound_music("music_game");
+    } else {
+        sound_music(app.pet.asleep ? NULL : "music");
+    }
+}
+
 static void logic_cb(lv_timer_t *t)
 {
     LV_UNUSED(t);
@@ -1016,6 +1243,7 @@ static void logic_cb(lv_timer_t *t)
     if (now - app.last_save >= SAVE_EVERY_S) {
         save();
     }
+    music_update();
 }
 
 static lv_obj_t *label_create(lv_obj_t *parent, const lv_font_t *font)
@@ -1038,8 +1266,14 @@ static lv_obj_t *fill_create(lv_obj_t *parent)
 
 void app_create(const app_config_t *config)
 {
-    snprintf(app.storage, sizeof app.storage, "%s", config->storage_dir);
+    const char *roots[] = {config->storage_dir, config->storage_dir2};
+    for (int i = 0; i < ROOTS_MAX; i++) {
+        if (roots[i] && roots[i][0]) {
+            snprintf(app.roots[app.root_count++], PATH_LEN, "%s", roots[i]);
+        }
+    }
     app.pack_options = config->pack_options;
+    snprintf(app.version, sizeof app.version, "%s", config->version ? config->version : "");
     if (!app.pack_options.budget) {
         app.pack_options.budget = PACK_DEFAULT_BUDGET;
     }
@@ -1081,6 +1315,12 @@ void app_create(const app_config_t *config)
     char saved_pack[PACK_NAME_MAX];
     char saved_scene[PACK_NAME_MAX];
     restore(saved_pack, saved_scene);
+    sound_save_t sound;
+    if (hal_load(SOUND_KEY, &sound, sizeof sound) == sizeof sound && sound.version == SOUND_VERSION) {
+        sound_set_volume(sound.volume);
+        sound_set_music_on(sound.music);
+    }
+    sound_init();
     for (int i = 0; i < COUNT(GAMES); i++) {
         best_save_t best;
         if (hal_load(GAMES[i].save_key, &best, sizeof best) == sizeof best && best.version == BEST_VERSION) {
@@ -1095,6 +1335,32 @@ void app_create(const app_config_t *config)
     pack_open(pack < 0 ? 0 : pack);
     scene_open(find_entry(app.scenes, app.scene_count, config->scene_id ? config->scene_id : saved_scene));
     lv_timer_create(logic_cb, LOGIC_MS, NULL);
+    music_update();
+}
+
+void app_reload(void)
+{
+    if (in_game()) {
+        return;
+    }
+    menu_close();
+    char pack[PACK_NAME_MAX] = "";
+    char scene[PACK_NAME_MAX] = "";
+    if (app.pack) {
+        snprintf(pack, sizeof pack, "%s", app.pack->id);
+    }
+    if (app.scene) {
+        snprintf(scene, sizeof scene, "%s", scene_id(app.scene));
+    }
+    scene_open(-1);
+    packs_scan();
+    const int index = find_entry(app.packs, app.pack_count, pack);
+    pack_open(index < 0 ? 0 : index);
+    scene_open(find_entry(app.scenes, app.scene_count, scene));
+    music_update();
+    if (app.sync) {
+        sync_pause(true);
+    }
 }
 
 void app_input(app_input_t input)
@@ -1110,6 +1376,18 @@ void app_input(app_input_t input)
     }
     if (app.screen_off && (input == APP_INPUT_BUTTON || input == APP_INPUT_BUTTON_HOLD || input == APP_INPUT_BUTTON_DOUBLE)) {
         screen_set(true);
+        return;
+    }
+    if (app.sync) {
+        if (input == APP_INPUT_BUTTON || input == APP_INPUT_BUTTON_DOUBLE) {
+            sync_close();
+        }
+        return;
+    }
+    if (app.about) {
+        if (input == APP_INPUT_BUTTON || input == APP_INPUT_BUTTON_DOUBLE) {
+            about_close();
+        }
         return;
     }
     if (input == APP_INPUT_BUTTON_DOUBLE) {

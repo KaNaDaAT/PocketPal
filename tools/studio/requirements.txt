@@ -5,3 +5,4 @@ pillow==12.3.0
 Flask==3.1.0
 esptool==5.4.0
 littlefs-python==0.15.0
+pywebview==6.2.1

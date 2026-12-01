@@ -101,6 +101,7 @@ Tapping outside a list closes the menu, and every submenu ends in Back.
 | Pets | every installed character pack by name |
 | Scenes | None and every installed home scene by name |
 | Zoom in, Zoom out | the same as a double tap off the pet |
+| Sound | Louder and Quieter in steps of 10 (50% at first), Music on or off. Saved |
 
 Dropdowns were the other option, but on a round screen they open small and close to the edge
 where the circle cuts them off.
@@ -173,6 +174,23 @@ round screen: the pet bounces off platforms by itself, and you steer it.
 - **Animations:** jump on every bounce, flowing into fall, and walk while it waits for the
   first tap. They are the runner's, so the runner group stays in RAM while it plays.
 
+## Sound
+
+The ES8311 codec and the speaker amp play 16-bit mono at 16 kHz (core/src/sound.c). Core mixes
+one music loop under up to four effects, and the platform feeds the mix to the codec from its
+own task (the simulator uses SDL audio, `--mute` silences it).
+
+- **Packs map triggers to sounds** (see Sounds in pack-format.md). The pet's pack is asked first,
+  then the scene's.
+- **Triggers:** an animation's name plays when it starts (jump, dash, eat, hurt), an event name
+  plays on its frame (step), and core fires coin, crate, spring, game_over and menu.
+- **Music:** `music` loops at home while the pet is awake, `music_game` in both games. It stops
+  with the screen.
+- **Effects are read into RAM** when a pack opens, music streams from storage.
+- **Volume** starts at 50% and is saved, with music on or off, under Menu, Sound.
+- The placeholder sounds and both music loops are synthesized by `studio placeholder`
+  (tools/studio/studio/synth.py), so there is no license to worry about.
+
 ## Art styles
 
 Both styles are supported, chosen per pack:
@@ -244,46 +262,54 @@ Partition table for the 16 MB flash:
 There are no OTA partitions because firmware updates go over USB. Adding OTA later means a new
 partition table, flashed over USB.
 
-User packs live on the microSD card (FAT32, 4 to 32 GB recommended) under `/sdcard/packs/`.
-Without a card, or with a card that has no packs, the board reads `/assets/packs/` instead.
-`studio flash` builds a LittleFS image of the packs (block size 4096, names up to 64 characters,
-as in `sdkconfig.defaults`) and writes it to the `assets` partition with esptool. That replaces
-every pack in it.
+The firmware stays in the internal flash. Packs can live in two places, and the board reads both:
+
+- **The microSD card** (FAT32, 4 to 32 GB recommended) under `/sdcard/packs/`. `studio flash --to sd`
+  copies packs onto it through the firmware's serial console, without taking the card out: each
+  file goes in checked 4 KB blocks into a staging folder, which replaces the old pack once it is
+  complete, and then the board reloads its packs. Other packs on the card stay. About 100 KB per
+  second.
+- **The `assets` partition** under `/assets/packs/`. `studio flash` (or `--to flash`) builds a
+  LittleFS image of the packs (block size 4096, names up to 64 characters, as in
+  `sdkconfig.defaults`) and writes it with esptool. That replaces every pack in it.
+
+A pack on the card wins over a pack with the same id in the flash. The editor's Board menu asks
+which of the two to use.
 
 Packs are stored compiled: one manifest plus one binary file per animation or image. A few large
 files read much faster on FAT than many small ones.
 
 ## Sync
 
-- The pet joins the home Wi-Fi. Wi-Fi is off except in sync mode, to save battery.
-- First setup: the PC tool sends the Wi-Fi name and password over USB serial. The pet stores
-  them in NVS.
-- Discovery: mDNS name `pocketpal.local`, service `_pocketpal._tcp`.
-- Pairing: on first contact the pet shows a 4-digit code. The tool sends it and gets a token,
-  which every later request carries.
-- Fallback: if the home network is not in range, the pet opens a hotspot `PocketPal-XXXX` and
-  shows the password on screen.
+- Menu, Sync opens a hotspot `PocketPal-XXXX` with a new 8-digit password each time and shows
+  both on screen, with the address `http://192.168.4.1`. The password on the screen is the
+  pairing: whoever can read it can upload. Wi-Fi is off outside this screen, to save battery,
+  and BOOT ends it.
+- At that address the board serves a small page (`firmware/main/web/index.html`): installed
+  packs with delete buttons, free space, and an upload box for `.ppk` files. It needs no
+  internet, so a phone works as well as the PC.
+- Music stops while the screen is open, since it streams from pack files an upload may replace.
+- Later: joining the home Wi-Fi (credentials sent over USB, mDNS `pocketpal.local`).
 
-HTTP API v1, JSON bodies:
+HTTP API, JSON replies:
 
 | Method | Path | Purpose |
 |---|---|---|
-| GET | /api/info | firmware version, free space, active packs, RAM budget |
-| POST | /api/pair | trade the code for a token |
-| GET | /api/packs | list installed packs |
-| PUT | /api/packs/{id}/files/{path} | upload one file into staging |
-| POST | /api/packs/{id}/commit | verify the staged pack and swap it in |
-| DELETE | /api/packs/{id} | remove a pack |
-| PUT | /api/active | choose character, home scene and runner scene |
-| GET, PUT | /api/settings | RAM budget, load mode |
+| GET | / | the device page |
+| GET | /api/info | firmware version, and total and free bytes per storage |
+| GET | /api/packs | installed packs: id, name, type, storage (`sd` or `flash`) |
+| POST | /api/install | the body is a `.ppk`. Installs it and reloads the packs |
+| DELETE | /api/packs/{id} | removes a pack from every storage |
 
-Uploads land in staging and only a commit replaces the live pack, so a dropped connection never
-leaves half a pack behind.
+An upload is written to `.pocketpal/upload.ppk` first, then unpacked into staging, and only a
+complete, checked pack replaces the installed one, so a dropped connection never leaves half a
+pack behind.
 
 ## PC tool (Pal Studio)
 
-A Python CLI, plus an editor that runs as a local web app (`studio.ps1 ui`, Flask) instead of
-the PySide6 GUI planned first.
+A Python CLI, plus an editor that runs as a local web app (Flask) instead of the PySide6 GUI
+planned first. `studio.ps1 app` and the packaged `PalStudio.exe` (PyInstaller, one file) show it
+in a WebView2 window through pywebview, `studio.ps1 ui` serves it to a browser.
 
 - Import a folder of PNGs per animation. Krita, Aseprite or any tool that exports PNG frames
   works. Aseprite JSON sheets can come later.
@@ -319,8 +345,9 @@ After it arrives:
 5. M4 Bring-up: flash, display, touch, brightness, IMU, battery, microSD. Started: display,
    touch, packs in flash, BOOT, PWR and shake work, and 2x zoom is fast enough. Still open: RTC
    time, battery, microSD.
-6. M5 Sync: Wi-Fi setup, pairing, HTTP API, upload from the tool.
-7. M6 Polish: sleep and power saving, sound.
+6. M5 Sync. Started: hotspot sync screen, device page, .ppk upload from the tool or a phone.
+   Still open: joining the home Wi-Fi, mDNS.
+7. M6 Polish: sleep and power saving. Sound is done.
 
 ## Open questions
 
@@ -329,7 +356,6 @@ After it arrives:
 - Should the pet react to the charger (eat or sleep)? Needs the PMU, so M4 at the earliest.
 - Runner obstacles and coins are built-in shapes. Should runner scenes bring their own images?
 - Growth stages (baby, adult) inside one character pack?
-- Sounds in packs?
 - Should sync mode turn on automatically while charging?
 
 ## References

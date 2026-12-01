@@ -1,18 +1,24 @@
 """Run from tools/studio: python -m unittest discover tests"""
 
+import http.server
 import io
 import json
+import shutil
 import struct
 import tempfile
+import threading
 import unittest
+import wave
+import zipfile
 from pathlib import Path
 
 import lz4.block
+import numpy as np
 from littlefs import LittleFS
 from PIL import Image
 
 from studio import compile as compiler
-from studio import device, placeholder, slots
+from studio import audio, device, examples, placeholder, ppk, slots, synth
 from studio.pack import SCHEMA_PATH, PackError, load
 from studio.ui import create_app
 
@@ -202,6 +208,50 @@ class StudioTest(unittest.TestCase):
         with self.assertRaises(FileExistsError):
             placeholder.generate(self.dir, "smooth")
 
+    def test_sounds_compile_to_board_format(self):
+        root = write_pack(self.dir / "p", {"sounds": {"jump": "boing", "music": "tune"}}, {"idle": [dot()]})
+        (root / "sounds").mkdir()
+        stereo = np.stack([np.sin(np.arange(4410) / 10), np.zeros(4410)], axis=1)
+        with wave.open(str(root / "sounds" / "boing.wav"), "wb") as w:
+            w.setnchannels(2)
+            w.setsampwidth(2)
+            w.setframerate(44100)
+            w.writeframes((stereo * 20000).astype("<i2").tobytes())
+        (root / "sounds" / "tune.wav").write_bytes(audio.encode(np.zeros(800, np.float32)))
+        report = compiler.build(load(root), self.dir / "out")
+        manifest = json.loads((report.out_dir / "manifest.json").read_text())
+        self.assertEqual(manifest["sounds"], {"jump": "boing", "music": "tune"})
+        with wave.open(str(report.out_dir / "snd" / "boing.wav"), "rb") as w:
+            self.assertEqual((w.getnchannels(), w.getsampwidth(), w.getframerate()), (1, 2, audio.RATE))
+            self.assertEqual(w.getnframes(), 1600)
+
+    def test_sound_problems(self):
+        text = self.problems({"sounds": {"jump": "nope"}}, {"idle": [dot()]})
+        self.assertIn("sounds.jump: sounds/nope.wav does not exist", text)
+
+    def test_sounds_folder_is_not_an_animation(self):
+        root = write_pack(self.dir / "p", {}, {"idle": [dot()]})
+        (root / "sounds").mkdir()
+        (root / "sounds" / "unused.wav").write_bytes(audio.encode(np.zeros(10, np.float32)))
+        pack = load(root)
+        self.assertNotIn("sounds", pack.animations)
+        self.assertIn("sounds/unused.wav: no trigger plays it", pack.warnings)
+
+    def test_placeholder_sounds_are_valid(self):
+        for name, make in synth.EFFECTS.items():
+            samples = make()
+            self.assertGreater(len(samples), 0, name)
+            self.assertLessEqual(float(np.abs(samples).max()), 1.0, name)
+
+    def test_install_onto_a_card_in_the_pc(self):
+        compiler.build(load(write_pack(self.dir / "src" / "p", {}, {"idle": [dot()]})), self.dir / "built")
+        card = self.dir / "card"
+        card.mkdir()
+        (card / "packs" / "other").mkdir(parents=True)
+        device.install_folder(self.dir / "built", card)
+        self.assertEqual(sorted(p.name for p in (card / "packs").iterdir()), ["other", "p"])
+        self.assertTrue((card / "packs" / "p" / "manifest.json").is_file())
+
     def test_flash_image_holds_the_packs(self):
         self.assertEqual(device.partition(), (0x410000, 0xBF0000))
         compiler.build(load(write_pack(self.dir / "src" / "p", {}, {"idle": [dot()]})), self.dir / "packs")
@@ -259,12 +309,97 @@ class EditorTest(unittest.TestCase):
         self.assertEqual(self.client.get(f"/api/frame?path={root}&name=..&i=0").status_code, 404)
         self.assertEqual(self.client.get(f"/api/frame?path={root}&name=idle&i=5").status_code, 404)
 
+    def test_sound_upload(self):
+        root = write_pack(self.dir / "p", {}, {"idle": [dot()]})
+        good = (io.BytesIO(audio.encode(np.zeros(160, np.float32))), "x.wav")
+        scan = self.client.post("/api/sounds", data={"path": str(root), "name": "boop", "file": good}).get_json()
+        self.assertEqual(scan["sounds"], [{"name": "boop", "seconds": 0.01}])
+        bad = self.client.post("/api/sounds", data={"path": str(root), "name": "bad", "file": (io.BytesIO(b"nope"), "b.wav")})
+        self.assertEqual(bad.status_code, 400)
+        self.assertEqual(sorted(p.name for p in (root / "sounds").iterdir()), ["boop.wav"])
+
     def test_rejects_files_that_are_not_png(self):
         root = write_pack(self.dir / "p", {}, {"idle": [dot()]})
         response = self.client.post("/api/frames", data={
             "path": str(root), "name": "idle", "files": [(io.BytesIO(b"hello"), "a.png")]})
         self.assertEqual(response.status_code, 400)
         self.assertEqual(len(list((root / "idle").iterdir())), 1)
+
+
+class ExamplesTest(unittest.TestCase):
+    def test_examples_build_the_guide_packs(self):
+        """The pictures of docs/make-your-own.md make valid packs with the pack.json it shows."""
+        with tempfile.TemporaryDirectory() as tmp:
+            out = examples.generate(Path(tmp) / "ex")
+            idle = sorted((out / "sprout" / "idle").glob("*.png"))
+            self.assertEqual(len(idle), 8)
+            self.assertEqual(len(list((out / "sprout" / "happy").glob("*.png"))), 6)
+            self.assertEqual(Image.open(out / "garden" / "garden.png").size, (466, 466))
+            with Image.open(idle[0]) as im:
+                self.assertEqual(im.size, (200, 200))
+                self.assertGreater(im.getchannel("A").getbbox()[3], 190)  # feet at the bottom edge
+
+            sprout = Path(tmp) / "sprout"
+            for anim in ("idle", "happy"):
+                shutil.copytree(out / "sprout" / anim, sprout / anim)
+            (sprout / "pack.json").write_text(json.dumps({"format": 1, "type": "character", "name": "Sprout",
+                "animations": {"idle": {"fps": 8, "loop": True}, "happy": {"fps": 12}}}))
+            garden = Path(tmp) / "garden"
+            shutil.copytree(out / "garden", garden)
+            (garden / "pack.json").write_text(json.dumps({"format": 1, "type": "scene", "name": "Garden",
+                "ground_y": 380, "layers": [{"image": "garden", "scroll": 0},
+                                            {"image": "clouds", "scroll": 0, "drift": 6, "y": 30, "repeat": True}]}))
+            for root in (sprout, garden):
+                report = compiler.build(load(root), Path(tmp) / "out")
+                self.assertFalse([w for w in report.warnings if "outside" in w], report.warnings)
+
+
+class PpkTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+        self.root = write_pack(self.dir / "cat", {}, {"idle": [dot(), dot(at=(4, 4))]})
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_stored_with_manifest_first(self):
+        _, path = ppk.export(load(self.root), self.dir / "out")
+        self.assertEqual(path.name, "cat.ppk")
+        with zipfile.ZipFile(path) as z:
+            infos = z.infolist()
+        self.assertEqual(infos[0].filename, "manifest.json")
+        self.assertIn("anim/idle.bin", [i.filename for i in infos])
+        for info in infos:  # core/src/ppk.c reads local headers only
+            self.assertEqual(info.compress_type, zipfile.ZIP_STORED)
+            self.assertEqual(info.flag_bits & 0x9, 0)
+        self.assertEqual(ppk.manifest(path)["id"], "cat")
+        again = ppk.export(load(self.root), self.dir / "again.ppk")[1]
+        self.assertEqual(path.read_bytes(), again.read_bytes())
+
+    def test_upload_posts_one_ppk(self):
+        received = {}
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                received["path"] = self.path
+                received["body"] = self.rfile.read(int(self.headers["Content-Length"]))
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b'{"ok":true,"id":"cat"}')
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.handle_request, daemon=True).start()
+        client = create_app().test_client()
+        reply = client.post("/api/upload", json={"path": str(self.root), "device": f"127.0.0.1:{server.server_port}"})
+        server.server_close()
+        self.assertEqual(reply.status_code, 200, reply.get_json())
+        self.assertEqual(received["path"], "/api/install")
+        with zipfile.ZipFile(io.BytesIO(received["body"])) as z:
+            self.assertEqual(json.loads(z.read("manifest.json"))["id"], "cat")
 
 
 if __name__ == "__main__":

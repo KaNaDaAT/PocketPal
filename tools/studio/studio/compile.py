@@ -12,7 +12,7 @@ import lz4.block
 import numpy as np
 from PIL import Image
 
-from . import slots
+from . import audio, slots
 from .pack import FORMAT, SourcePack
 
 MAGIC = b"PPAN"
@@ -47,6 +47,7 @@ class Report:
     out_dir: Path
     anims: list[AnimReport] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    sounds: dict[str, int] = field(default_factory=dict)  # file name to compiled bytes
 
     @property
     def ram_bytes(self) -> int:
@@ -93,6 +94,8 @@ def build(pack: SourcePack, out_root: Path) -> Report:
         manifest.update(_scene(pack, tmp, report, nearest))
     else:
         manifest.update(_character(pack, tmp, report, nearest))
+    if meta.get("sounds"):
+        manifest["sounds"] = _sounds(pack, tmp, report)
     (tmp / "manifest.json").write_text(json.dumps(manifest, indent=1) + "\n", encoding="utf-8")
 
     if pack.type == "character" and report.ram_bytes > RAM_BUDGET:
@@ -175,6 +178,17 @@ def _scene(pack: SourcePack, tmp: Path, report: Report, nearest: bool) -> dict:
         if not 0 < out["ground_y"] <= canvas:
             report.warnings.append(f"ground_y {out['ground_y']} is outside the {canvas:.0f} px tall scene")
     return out
+
+
+def _sounds(pack: SourcePack, tmp: Path, report: Report) -> dict:
+    """Converts the sounds that triggers use into snd/<name>.wav."""
+    (tmp / "snd").mkdir()
+    triggers = pack.meta["sounds"]
+    for name in sorted(set(triggers.values())):
+        data = audio.convert(pack.sounds[name])
+        (tmp / "snd" / f"{name}.wav").write_bytes(data)
+        report.sounds[name] = len(data)
+    return dict(triggers)
 
 
 def _load_frames(paths: list[Path], resize: float, nearest: bool) -> tuple[list[Frame], tuple[int, int]]:

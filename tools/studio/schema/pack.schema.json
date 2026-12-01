@@ -36,6 +36,12 @@
       },
       "additionalProperties": { "anyOf": [{ "$ref": "#/$defs/name" }, { "type": "null" }] }
     },
+    "sounds": {
+      "description": "Trigger (an animation, event or game trigger such as coin, or music) to a file in sounds/, without .wav.",
+      "type": "object",
+      "propertyNames": { "$ref": "#/$defs/name" },
+      "additionalProperties": { "$ref": "#/$defs/name" }
+    },
     "use": {
       "description": "Where the scene can be selected.",
       "type": "array",

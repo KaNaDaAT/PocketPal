@@ -13,7 +13,8 @@ from typing import Callable
 
 from PIL import Image, ImageDraw
 
-from .pack import SCHEMA_PATH
+from . import audio, synth
+from .paths import schema_ref
 
 AUTHOR = "PocketPal placeholder"
 BODY = (127, 209, 174)
@@ -140,10 +141,7 @@ def generate(out_root: Path, style: str) -> Path:
         for i in range(count):
             draw(pose(i, count), sizes[group], smooth).save(folder / f"{i + 1:04d}.png")
 
-    try:
-        schema = os.path.relpath(SCHEMA_PATH, root).replace(os.sep, "/")
-    except ValueError:
-        schema = SCHEMA_PATH.as_uri()  # other drive
+    schema = schema_ref(root)
     meta = {
         "$schema": schema,
         "format": 1,
@@ -157,6 +155,8 @@ def generate(out_root: Path, style: str) -> Path:
     meta["animations"] = SETTINGS
     meta["transitions"] = TRANSITIONS
     meta["reactions"] = {"button_hold": "happy", "swipe_up": "startled"}
+    meta["sounds"] = CHARACTER_SOUNDS
+    _write_sounds(root, {**synth.EFFECTS, "music_game": synth.music_game})
     (root / "pack.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
     return root
 
@@ -211,8 +211,25 @@ def generate_scene(out_root: Path, style: str) -> Path:
     }
     if not smooth:
         meta["scale"] = scale
+    meta["sounds"] = {"music": "music"}
+    _write_sounds(root, {"music": synth.music_home})
     (root / "pack.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
     return root
+
+
+# Trigger to sound file. Animation names play when the animation starts, "step" is an event.
+CHARACTER_SOUNDS = {
+    "jump": "jump", "dash": "dash", "eat": "eat", "step": "step", "poked": "squeak", "hurt": "ko",
+    "coin": "coin", "spring": "spring", "crate": "crate", "menu": "menu", "game_over": "game_over",
+    "music_game": "music_game",
+}
+
+
+def _write_sounds(root: Path, sounds: dict[str, Callable[[], object]]) -> None:
+    folder = root / audio.FOLDER
+    folder.mkdir()
+    for name, make in sounds.items():
+        (folder / f"{name}.wav").write_bytes(audio.encode(make()))
 
 
 def _render(size: tuple[int, int], smooth: bool, paint: Callable[[ImageDraw.ImageDraw, int, int], None]) -> Image.Image:

@@ -1,0 +1,9 @@
+# Never convert line endings in these
+*.pdf binary
+*.png binary
+*.jpg binary
+*.ico binary
+*.wav binary
+*.bin binary
+*.ppk binary
+*.zip binary

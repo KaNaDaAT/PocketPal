@@ -11,10 +11,12 @@ extern "C" {
 
 typedef struct {
     const char *storage_dir;     /**< holds packs/<id>/manifest.json, for example /sdcard */
+    const char *storage_dir2;    /**< a second folder with packs/, or NULL. Packs in storage_dir win */
     const char *pack_id;         /**< NULL picks the saved pack, else the first installed one */
     const char *scene_id;        /**< NULL picks the saved scene, "" none */
     pack_options_t pack_options; /**< how character frames use RAM. A zero budget means the default */
     bool debug;                  /**< shows pack, state, needs and RAM on screen */
+    const char *version;         /**< shown on the About screen, or NULL */
 } app_config_t;
 
 /** Inputs the platform reports. Touch is handled inside the app. */
@@ -32,6 +34,15 @@ void app_create(const app_config_t *config);
 
 /** Reports a button or sensor input. Call with the LVGL lock held. */
 void app_input(app_input_t input);
+
+/** Looks for packs again after some were installed, and reopens the current pet and scene. */
+void app_reload(void);
+
+/** Opens the sync screen, as Menu, Sync does. BOOT closes it. */
+void app_sync(void);
+
+/** Shows a line on the sync screen, such as the name of a pack that just arrived. Call with the LVGL lock held. */
+void app_sync_note(const char *text);
 
 /** Shows the next installed scene, after the last one none. */
 void app_next_scene(void);

@@ -142,6 +142,13 @@ static void start(player_t *p, pack_anim_t *anim)
         p->random_delay = lv_rand(p->anim->random_min_ms, p->anim->random_max_ms);
     }
     show(p);
+    if (p->on_event) {
+        pack_anim_t *anim = p->anim;
+        p->on_event(p, anim->name, p->user);
+        if (p->anim != anim) {
+            return;
+        }
+    }
     fire_events(p);
 }
 
