@@ -126,6 +126,7 @@ Options:
   A trailing `@board` sends it to the Board window. While a script runs, the real mouse is ignored
 - `--board` keeps the Board window open in snapshot runs and saves it as `OUT_board.png`
 - `--mute` turns the sound off
+- `--clean` hides the debug text, for screenshots
 
 `.\sim\build.ps1 -Test` runs the core tests. Set `MSYS2_ROOT` if MSYS2 is not in `C:\msys64`.
 

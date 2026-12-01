@@ -6,7 +6,7 @@ You draw it yourself: every pet and every background is a pack of pictures you m
 **Pal Studio** on your PC and send to the board over Wi-Fi, an SD card or USB.
 
 <p align="center">
-  <img src="docs/images/pocketpal.png" width="300" alt="Sprout, an example pal, in its garden on the round screen">
+  <img src="docs/images/pocketpal.png" width="300" alt="Blob, the default pixel pal, in its meadow on the round screen">
 </p>
 
 It runs on the [Waveshare ESP32-S3-Touch-AMOLED-1.75](https://www.waveshare.com/wiki/ESP32-S3-Touch-AMOLED-1.75),
