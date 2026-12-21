@@ -12,9 +12,9 @@ jobs:
   studio:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.14"
 
@@ -38,7 +38,7 @@ jobs:
       - name: Zip Pal Studio
         run: Compress-Archive -Path tools\studio\dist\* -DestinationPath "PalStudio-${{ github.ref_name }}-windows.zip"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: studio
           path: |
@@ -50,7 +50,7 @@ jobs:
     runs-on: ubuntu-latest
     container: espressif/idf:v6.0.3
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Build the firmware
         shell: bash
@@ -64,7 +64,7 @@ jobs:
           esptool.py --chip esp32s3 merge-bin -o "$GITHUB_WORKSPACE/pocketpal-firmware-$POCKETPAL_VERSION.bin" @flash_args
           cp pocketpal.bin "$GITHUB_WORKSPACE/pocketpal-app-$POCKETPAL_VERSION.bin"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: firmware
           path: |
@@ -76,9 +76,9 @@ jobs:
     needs: [studio, firmware]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: files
           merge-multiple: true

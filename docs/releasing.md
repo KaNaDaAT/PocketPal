@@ -56,3 +56,6 @@ git push -f origin v1.1.0
 
 If a release was already created for the tag, delete it on the Releases page first (keep the
 tag), or the release job fails because it exists.
+
+Every push to `main` and every pull request also runs [ci.yml](../.github/workflows/ci.yml): the
+Pal Studio tests and a firmware build, so a release tag starts from a commit that builds.

@@ -13,6 +13,7 @@ release, see [releasing](releasing.md).
 | `firmware/components/` | The Waveshare board package with one patch, see its README |
 | `tools/studio/` | Pal Studio, the PC tool for packs (Python) |
 | `docs/` | Design, pack format, the guide and these notes |
+| `hardware/case/` | The 3D-printed case: print files and preview pictures |
 
 ## Pal Studio
 

@@ -1,5 +1,8 @@
 # PocketPal
 
+[![Latest release](https://img.shields.io/github/v/release/KaNaDaAT/PocketPal)](https://github.com/KaNaDaAT/PocketPal/releases/latest)
+[![CI](https://github.com/KaNaDaAT/PocketPal/actions/workflows/ci.yml/badge.svg)](https://github.com/KaNaDaAT/PocketPal/actions/workflows/ci.yml)
+
 A little pet that lives on a round screen. It gets hungry and tired, sleeps at night, wanders
 around its scene, reacts when you tap, stroke or shake it, and plays two minigames with you.
 You draw it yourself: every pet and every background is a pack of pictures you make with
@@ -10,7 +13,8 @@ You draw it yourself: every pet and every background is a pack of pictures you m
 </p>
 
 It runs on the [Waveshare ESP32-S3-Touch-AMOLED-1.75](https://www.waveshare.com/wiki/ESP32-S3-Touch-AMOLED-1.75),
-a 466 x 466 round AMOLED touch screen with an ESP32-S3.
+a 466 x 466 round AMOLED touch screen with an ESP32-S3, in a [3D-printed case](hardware/case) with a
+stand.
 
 ## Download
 
@@ -88,6 +92,17 @@ To get packs onto the board:
 The [pack format](docs/pack-format.md) describes every setting: animation slots, transitions,
 reactions to touch and sensors, sounds and music, and scene layers.
 
+## The case
+
+The case is 3D printed: a rounded shell around the screen, a back cover and a stand that folds
+out. [hardware/case](hardware/case) has every part as its own STL, all parts on one plate as 3MF
+and STL.
+
+<p align="center">
+  <img src="hardware/case/images/case-front.png" width="45%" alt="The case from the front, with the round screen opening">
+  <img src="hardware/case/images/case-back.png" width="45%" alt="The case from the back, with the stand folded out">
+</p>
+
 ## Build from source
 
 PocketPal is C for the board and the Windows simulator (shared code in `core/`) and Python for
@@ -101,3 +116,5 @@ such as `v1.1.0` and GitHub Actions builds and publishes the release.
 - [Pack format](docs/pack-format.md)
 - [Design](docs/design.md): pet logic, memory, storage and sync
 - [Development](docs/development.md) and [releasing](docs/releasing.md)
+- [The case](hardware/case): the print files
+
