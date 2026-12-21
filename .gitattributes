@@ -7,3 +7,6 @@
 *.bin binary
 *.ppk binary
 *.zip binary
+*.stl binary
+*.3mf binary
+*.blend binary
