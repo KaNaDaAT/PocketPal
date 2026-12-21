@@ -9,6 +9,10 @@ round screen, a back cover, and a stand that folds out on a hinge.
   <img src="images/case-plate.png" width="32%" alt="All parts laid out on one print plate">
 </p>
 
+<p align="center">
+  <img src="../../docs/images/photos/pocketpal-parts.jpg" width="60%" alt="The printed parts next to the board and its battery, before assembly">
+</p>
+
 ## Files
 
 All files are in millimetres.

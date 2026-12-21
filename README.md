@@ -16,6 +16,11 @@ It runs on the [Waveshare ESP32-S3-Touch-AMOLED-1.75](https://www.waveshare.com/
 a 466 x 466 round AMOLED touch screen with an ESP32-S3, in a [3D-printed case](hardware/case) with a
 stand.
 
+<p align="center">
+  <img src="docs/images/photos/pocketpal-and-studio.jpg" width="56%" alt="The PocketPal in its case, held in front of Pal Studio showing the same meadow scene">
+  <img src="docs/images/photos/pocketpal-parts.jpg" width="40%" alt="The printed case parts next to the board and its battery, before assembly">
+</p>
+
 ## Download
 
 Get the latest version from [Releases](https://github.com/KaNaDaAT/PocketPal/releases/latest):
