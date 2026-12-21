@@ -123,6 +123,12 @@ such as `v1.1.0` and GitHub Actions builds and publishes the release.
 - [Development](docs/development.md) and [releasing](docs/releasing.md)
 - [The case](hardware/case): the print files
 
+## How it was made
+
+PocketPal was developed with [Claude Code](https://claude.com/claude-code) as an AI coding
+assistant. The idea, the design, the decisions and the testing on the real board are mine, and
+much of the code was written together with Claude.
+
 ## License
 
 [MIT](LICENSE): use, change and share the code, the firmware and the case files as you like, also
