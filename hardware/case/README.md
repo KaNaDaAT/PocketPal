@@ -34,3 +34,6 @@ All files are in millimetres.
 
 The parts are exported in the orientation they are modelled in, standing on the plate. Turn them
 in the slicer if your printer prefers another side down. Every part is a closed solid.
+
+The case files are under the repository's [MIT license](../../LICENSE). Credit PocketPal when you
+share a print or a remix.

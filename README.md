@@ -118,3 +118,9 @@ such as `v1.1.0` and GitHub Actions builds and publishes the release.
 - [Development](docs/development.md) and [releasing](docs/releasing.md)
 - [The case](hardware/case): the print files
 
+## License
+
+[MIT](LICENSE): use, change and share the code, the firmware and the case files as you like, also
+commercially, as long as you keep the copyright notice. If you build on PocketPal, a link back to
+this repository is appreciated. The Waveshare board package in `firmware/components/` keeps its
+own Apache 2.0 license.
